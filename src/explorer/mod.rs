@@ -258,8 +258,6 @@ pub fn run_explorer(start: &PathBuf) -> std::io::Result<Option<PathBuf>> {
                     KeyCode::Char('I') => {
                         if let Some(entry) = state.selected_entry() {
                             let src = entry.path.clone();
-                            #[allow(unused_variables)]
-                            let name = entry.name.clone();
                             let dl = dirs::home_dir().map(|h| h.join("Downloads")).unwrap_or_else(|| state.cwd.clone());
                             let _ = std::fs::create_dir_all(&dl);
                             let result = actions::copy_from_external(&src, &dl);

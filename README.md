@@ -19,11 +19,19 @@ source ~/.bashrc   # or ~/.zshrc
 
 ## Install
 
-**One-liner** (installs Rust if needed, builds, adds shell functions):
+**One-liner** (downloads a pre-built binary when available; otherwise compiles from source):
 
 ```bash
 curl -sSf https://raw.githubusercontent.com/Samujalphukan228/jump-cli/master/install.sh | sh
 source ~/.bashrc   # or ~/.zshrc
+```
+
+Pre-built binaries are published on [GitHub Releases](https://github.com/Samujalphukan228/jump-cli/releases) for Linux (x86_64, aarch64) and macOS (x86_64, Apple Silicon). Install takes seconds when a release exists for your platform.
+
+Force a source build (slower, needs Rust):
+
+```bash
+curl -sSf https://raw.githubusercontent.com/Samujalphukan228/jump-cli/master/install.sh | sh -s -- --build
 ```
 
 **Manual:**

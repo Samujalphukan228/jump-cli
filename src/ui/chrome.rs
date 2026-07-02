@@ -370,31 +370,3 @@ pub fn draw_jump_success(f: &mut Frame, area: Rect, parent: &str, name: &str) {
         inner,
     );
 }
-
-pub fn breadcrumb_spans(path_display: &str) -> Vec<Span<'static>> {
-    let parts: Vec<&str> = path_display.split('/').collect();
-    let mut spans = Vec::new();
-    for (i, part) in parts.iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::styled(" / ", Style::default().fg(GHOST)));
-        }
-        let style = if i == parts.len() - 1 {
-            Style::default().fg(TEXT_BRIGHT).add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(TEXT_DIM)
-        };
-        spans.push(Span::styled(part.to_string(), style));
-    }
-    spans
-}
-
-pub fn table_header_spans(cols: &[(&str, u16)]) -> Line<'static> {
-    let mut spans = vec![Span::styled("  ", Style::default())];
-    for (label, width) in cols {
-        spans.push(Span::styled(
-            format!("{:<width$}", label, width = *width as usize),
-            Style::default().fg(GHOST).add_modifier(Modifier::BOLD),
-        ));
-    }
-    Line::from(spans)
-}

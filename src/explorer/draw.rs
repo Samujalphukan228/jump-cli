@@ -604,7 +604,7 @@ fn draw_open_with(f: &mut Frame, state: &ExplorerState, area: Rect) {
         .map(|(i, o)| {
             let sel = i == state.open_with_selected;
             Line::from(Span::styled(
-                format!("  {}  {}", o.name, o.command),
+                format!("  {}  {}  {}", o.icon, o.name, o.command),
                 if sel {
                     Style::default().fg(TEXT_BRIGHT).add_modifier(Modifier::BOLD)
                 } else {
@@ -636,26 +636,12 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, input: &str, area: Rect) {
 
 fn draw_confirm(f: &mut Frame, confirm: &Confirm, area: Rect) {
     let popup = centered(44, 5, area);
-    match confirm {
-        Confirm::Delete { name, .. } => {
-            let inner = draw_modal_shell(f, popup, "delete", name);
-            f.render_widget(
-                Paragraph::new(Span::styled("  y / esc", Style::default().fg(MUTED))),
-                inner,
-            );
-        }
-        Confirm::Overwrite { src, .. } => {
-            let name = src
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let inner = draw_modal_shell(f, popup, "overwrite", &name);
-            f.render_widget(
-                Paragraph::new(Span::styled("  y / esc", Style::default().fg(MUTED))),
-                inner,
-            );
-        }
-    }
+    let Confirm::Delete { name, .. } = confirm;
+    let inner = draw_modal_shell(f, popup, "delete", name);
+    f.render_widget(
+        Paragraph::new(Span::styled("  y / esc", Style::default().fg(MUTED))),
+        inner,
+    );
 }
 
 fn centered(percent_x: u16, height: u16, r: Rect) -> Rect {

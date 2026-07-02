@@ -42,14 +42,6 @@ pub fn execute_confirm(state: &mut ExplorerState) -> Option<String> {
                 match result { Ok(_) => Some(format!("✓ deleted: {}", name)), Err(e) => Some(format!("✗ {}", e)) }
             } else { Some("nothing selected".to_string()) }
         }
-        Confirm::Overwrite { ref src, ref dest } => {
-            let name = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            if src.is_dir() {
-                match copy_dir_recursive(src, dest) { Ok(_) => Some(format!("✓ copied: {}", name)), Err(e) => Some(format!("✗ {}", e)) }
-            } else {
-                match fs::copy(src, dest) { Ok(_) => Some(format!("✓ copied: {}", name)), Err(e) => Some(format!("✗ {}", e)) }
-            }
-        }
     }
 }
 

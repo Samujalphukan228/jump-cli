@@ -47,8 +47,6 @@ pub enum Dialog {
 #[derive(Clone)]
 pub enum Confirm {
     Delete { name: String, is_dir: bool },
-    #[allow(dead_code)]
-    Overwrite { src: PathBuf, dest: PathBuf },
 }
 
 #[derive(Clone)]
@@ -75,8 +73,6 @@ pub struct MountedDrive {
     pub name: String,
     pub path: PathBuf,
     pub size_total: u64,
-    #[allow(dead_code)]
-    pub size_used: u64,
     pub icon: String,
 }
 
@@ -783,9 +779,9 @@ pub fn detect_mounted_drives() -> Vec<MountedDrive> {
                 if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                     let name = entry.file_name().to_string_lossy().to_string();
                     let path = entry.path();
-                    let (total, used) = get_disk_usage(&path);
+                    let total = get_disk_usage(&path);
                     drives.push(MountedDrive {
-                        name, path, size_total: total, size_used: used, icon: icon.clone(),
+                        name, path, size_total: total, icon: icon.clone(),
                     });
                 }
             }
@@ -794,9 +790,9 @@ pub fn detect_mounted_drives() -> Vec<MountedDrive> {
     drives
 }
 
-fn get_disk_usage(path: &PathBuf) -> (u64, u64) {
+fn get_disk_usage(path: &PathBuf) -> u64 {
     let output = std::process::Command::new("df")
-        .args(["--output=size,used", "-B1", &path.to_string_lossy()])
+        .args(["--output=size", "-B1", &path.to_string_lossy()])
         .output();
     match output {
         Ok(o) if o.status.success() => {
@@ -804,15 +800,13 @@ fn get_disk_usage(path: &PathBuf) -> (u64, u64) {
             let lines: Vec<&str> = text.lines().collect();
             if lines.len() >= 2 {
                 let parts: Vec<&str> = lines[1].split_whitespace().collect();
-                if parts.len() >= 2 {
-                    let total = parts[0].parse::<u64>().unwrap_or(0);
-                    let used = parts[1].parse::<u64>().unwrap_or(0);
-                    return (total, used);
+                if let Some(total) = parts.first() {
+                    return total.parse::<u64>().unwrap_or(0);
                 }
             }
-            (0, 0)
+            0
         }
-        _ => (0, 0),
+        _ => 0,
     }
 }
 

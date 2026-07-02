@@ -10,18 +10,10 @@ fn pick(nerd: &'static str, fallback: &'static str) -> &'static str {
     if USE_NERD { nerd } else { fallback }
 }
 
-pub fn app_explore() -> &'static str { pick(seti::CUSTOM_FOLDER, "◆") }
-pub fn home() -> &'static str { pick(seti::CUSTOM_HOME, "~") }
 pub fn parent() -> &'static str { pick(md::MD_ARROW_UP, "↑") }
-pub fn search() -> &'static str { pick(md::MD_MAGNIFY, "/") }
-pub fn preview() -> &'static str { pick(md::MD_EYE_OUTLINE, "◎") }
-pub fn drive() -> &'static str { pick(md::MD_USB, "▣") }
-pub fn symlink() -> &'static str { pick(md::MD_LINK_VARIANT, "⤷") }
-pub fn executable() -> &'static str { pick(md::MD_CONSOLE, "⚡") }
-pub fn hidden() -> &'static str { pick(md::MD_EYE_OFF_OUTLINE, "·") }
-pub fn folder_closed() -> &'static str { pick(seti::CUSTOM_FOLDER, "▸") }
-pub fn folder_open() -> &'static str { pick(seti::CUSTOM_FOLDER_OPEN, "▾") }
-pub fn file_plain() -> &'static str { pick(seti::CUSTOM_DEFAULT, "·") }
+
+fn folder_closed() -> &'static str { pick(seti::CUSTOM_FOLDER, "▸") }
+fn file_plain() -> &'static str { pick(seti::CUSTOM_DEFAULT, "·") }
 
 pub fn entry_icon(name: &str, is_dir: bool) -> &'static str {
     if is_dir {
