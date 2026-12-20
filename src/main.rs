@@ -160,9 +160,10 @@ fn main() {
         }
     }
 
-    // Pin exact match — skip TUI
+    // Pin exact match — skip TUI (accepts both `@name` and bare `name`)
     if let Some(ref q) = cli.query {
-        if let Some(pinned_path) = store.pins.get(q) {
+        let pin_name = q.strip_prefix('@').unwrap_or(q.as_str());
+        if let Some(pinned_path) = store.pins.get(pin_name) {
             let target = PathBuf::from(pinned_path);
             if target.exists() {
                 emit_target(&target, &cli.output);

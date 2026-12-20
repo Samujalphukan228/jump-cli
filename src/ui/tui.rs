@@ -147,6 +147,13 @@ fn toggle_pin(app: &mut App) -> String {
 }
 
 fn resolve_selection(app: &App) -> Option<PathBuf> {
+    if app.is_pin_mode() {
+        let pins = app.matching_pins();
+        return pins
+            .get(app.selected)
+            .map(|(_, path)| PathBuf::from(path.as_str()))
+            .filter(|p| p.exists());
+    }
     let pin_view = !app.input.is_empty()
         && app.results.matches.is_empty()
         && !app.matching_pins().is_empty();
@@ -155,7 +162,7 @@ fn resolve_selection(app: &App) -> Option<PathBuf> {
     if pin_view || pin_only {
         let pins = app.matching_pins();
         pins.get(app.selected)
-            .map(|(_, path)| PathBuf::from(*path))
+            .map(|(_, path)| PathBuf::from(path.as_str()))
             .filter(|p| p.exists())
     } else {
         app.selected_path().cloned()
@@ -187,7 +194,7 @@ pub fn run_tui(
     let slot: Arc<Mutex<Option<SearchResults>>> = Arc::new(Mutex::new(None));
     let gc: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
 
-    if !app.input.is_empty() {
+    if !app.input.is_empty() && !app.is_pin_mode() {
         app.results.searching = true;
         let g = gc.fetch_add(1, Ordering::SeqCst) + 1;
         let mut spawn_local = local_opts.clone();
@@ -230,7 +237,7 @@ pub fn run_tui(
 
         if pending && last_key.elapsed() >= debounce {
             pending = false;
-            if app.input.is_empty() {
+            if app.input.is_empty() || app.is_pin_mode() {
                 app.results = SearchResults::default();
             } else {
                 app.results.searching = true;
@@ -408,8 +415,9 @@ fn handle_mouse(
                 .layout
                 .row_at(mouse.column, mouse.row, app.scroll_offset)
             {
-                let count = if app.results.matches.is_empty()
-                    && (!app.matching_pins().is_empty() || app.input.is_empty())
+                let count = if app.is_pin_mode()
+                    || (app.results.matches.is_empty()
+                        && (!app.matching_pins().is_empty() || app.input.is_empty()))
                 {
                     app.matching_pins().len()
                 } else {

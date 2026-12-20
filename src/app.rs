@@ -90,14 +90,46 @@ impl App {
         if m.is_empty() { None } else { Some(&m[self.selected.min(m.len() - 1)]) }
     }
 
+    /// Return the pin-name filter when the input is in `@name` pin mode.
+    pub fn pin_query(&self) -> Option<&str> {
+        self.input.trim_start().strip_prefix('@')
+    }
+
+    pub fn is_pin_mode(&self) -> bool {
+        self.pin_query().is_some()
+    }
+
     pub fn matching_pins(&self) -> Vec<(&String, &String)> {
+        if let Some(raw) = self.pin_query() {
+            let q = raw.trim().to_lowercase();
+            let mut v: Vec<_> = self
+                .pins
+                .iter()
+                .filter(|(k, _)| k.to_lowercase().contains(&q))
+                .collect();
+            v.sort_by(|(ak, _), (bk, _)| {
+                let a = ak.to_lowercase();
+                let b = bk.to_lowercase();
+                let a_exact = a == q;
+                let b_exact = b == q;
+                let a_prefix = a.starts_with(&q);
+                let b_prefix = b.starts_with(&q);
+                b_exact
+                    .cmp(&a_exact)
+                    .then_with(|| b_prefix.cmp(&a_prefix))
+                    .then_with(|| ak.cmp(bk))
+            });
+            return v;
+        }
         if self.input.is_empty() {
             let mut v: Vec<_> = self.pins.iter().collect();
             v.sort_by_key(|(k, _)| k.as_str());
             return v;
         }
         let q = self.input.to_lowercase();
-        let mut v: Vec<_> = self.pins.iter()
+        let mut v: Vec<_> = self
+            .pins
+            .iter()
             .filter(|(k, v)| k.to_lowercase().contains(&q) || v.to_lowercase().contains(&q))
             .collect();
         v.sort_by_key(|(k, _)| k.as_str());
@@ -230,6 +262,18 @@ impl App {
 
     /// Tab-complete the selected result's folder name as the current search token.
     pub fn complete_selected(&mut self) -> bool {
+        if self.is_pin_mode() {
+            let pins = self.matching_pins();
+            let name = match pins.get(self.selected.min(pins.len().saturating_sub(1))) {
+                Some((name, _)) if !pins.is_empty() => (*name).clone(),
+                _ => return false,
+            };
+            self.input = format!("@{}", name);
+            self.cursor = self.input.len();
+            self.selected = 0;
+            self.scroll_offset = 0;
+            return true;
+        }
         let name = match self.selected_path() {
             Some(path) => match path.file_name().and_then(|n| n.to_str()) {
                 Some(n) if !n.is_empty() => n.to_string(),
