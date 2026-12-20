@@ -2,7 +2,7 @@
 
 **cd at the speed of thought. browse files without leaving the terminal.**
 
-[![version](https://img.shields.io/badge/version-0.6.0-lightgrey?style=flat-square)](https://github.com/Samujalphukan228/jump-cli/releases)
+[![version](https://img.shields.io/badge/version-0.6.1-lightgrey?style=flat-square)](https://github.com/Samujalphukan228/jump-cli/releases)
 [![license](https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square)](LICENSE)
 
 **`jump`** — fuzzy directory search with a live TUI, pins, frecency, and shell integration for bash, zsh, and fish.
@@ -152,7 +152,7 @@ Results are ranked local-first, then exact → prefix → contains → fuzzy. Fu
 
 ### Interface
 
-The TUI uses the **Midnight** design system: a deep-ink background with an azure accent and amber pins, laid out in a centered 104-column column.
+The TUI uses the **Midnight Black** design system: a true-black background with an azure accent and amber pins, stretched across the full terminal width.
 
 - **Top bar** — brand pill, current directory, and version.
 - **Search field** — rounded field with a live scope/pin/search status chip on the right.
@@ -290,7 +290,7 @@ jump-cli/
 │       ├── dashboard.rs# interactive --list history/pins dashboard
 │       ├── draw.rs     # TUI layout
 │       ├── components.rs
-│       ├── chrome.rs   # Midnight design primitives
+│       ├── chrome.rs   # Midnight Black design primitives
 │       ├── helpers.rs  # terminal init/restore
 │       └── layout.rs   # mouse hit-testing layout
 └── LICENSE
