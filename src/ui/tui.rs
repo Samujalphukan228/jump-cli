@@ -3,12 +3,13 @@
 use crossterm::event::{self, Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::app::{App, SearchResults};
-use crate::search::{merge_local_first, search};
+use crate::search::{merge_local_first, search_with_cancel};
 use crate::store::{Store, VisitStats};
 use crate::ui::components::draw_jump_flash;
 use crate::ui::draw::draw;
@@ -24,21 +25,23 @@ fn spawn_search(
     frecency: HashMap<String, VisitStats>,
     tx: Arc<Mutex<Option<SearchResults>>>,
     gen: u64,
-    gc: Arc<Mutex<u64>>,
+    gc: Arc<AtomicU64>,
 ) {
     thread::spawn(move || {
+        let cancelled = || gc.load(Ordering::Relaxed) != gen;
         let local = if cwd == root {
             vec![]
         } else {
-            search(
+            search_with_cancel(
                 &cwd,
                 &query,
                 local_depth,
                 respect_gitignore,
                 &frecency,
+                Some(&cancelled),
             )
         };
-        if *gc.lock().unwrap() != gen {
+        if cancelled() {
             return;
         }
         *tx.lock().unwrap() = Some(SearchResults {
@@ -49,11 +52,18 @@ fn spawn_search(
             tick: 2,
         });
         let ls: HashSet<PathBuf> = local.iter().cloned().collect();
-        let global: Vec<PathBuf> = search(&root, &query, depth, respect_gitignore, &frecency)
-            .into_iter()
-            .filter(|p| !ls.contains(p))
-            .collect();
-        if *gc.lock().unwrap() != gen {
+        let global: Vec<PathBuf> = search_with_cancel(
+            &root,
+            &query,
+            depth,
+            respect_gitignore,
+            &frecency,
+            Some(&cancelled),
+        )
+        .into_iter()
+        .filter(|p| !ls.contains(p))
+        .collect();
+        if cancelled() {
             return;
         }
         let lc = local.len();
@@ -101,15 +111,11 @@ pub fn run_tui(
     );
 
     let slot: Arc<Mutex<Option<SearchResults>>> = Arc::new(Mutex::new(None));
-    let gc: Arc<Mutex<u64>> = Arc::new(Mutex::new(0));
+    let gc: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
 
     if !app.input.is_empty() {
         app.results.searching = true;
-        let g = {
-            let mut c = gc.lock().unwrap();
-            *c += 1;
-            *c
-        };
+        let g = gc.fetch_add(1, Ordering::SeqCst) + 1;
         spawn_search(
             app.input.clone(),
             root.clone(),
@@ -151,11 +157,7 @@ pub fn run_tui(
                 app.results = SearchResults::default();
             } else {
                 app.results.searching = true;
-                let g = {
-                    let mut c = gc.lock().unwrap();
-                    *c += 1;
-                    *c
-                };
+                let g = gc.fetch_add(1, Ordering::SeqCst) + 1;
                 spawn_search(
                     app.input.clone(),
                     root.clone(),

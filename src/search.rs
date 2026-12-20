@@ -83,6 +83,25 @@ pub fn search(
     respect_gitignore: bool,
     frecency: &HashMap<String, VisitStats>,
 ) -> Vec<PathBuf> {
+    search_with_cancel(
+        root,
+        query,
+        max_depth,
+        respect_gitignore,
+        frecency,
+        None,
+    )
+}
+
+/// Search directories, aborting promptly when `cancel` returns true.
+pub fn search_with_cancel(
+    root: &PathBuf,
+    query: &str,
+    max_depth: usize,
+    respect_gitignore: bool,
+    frecency: &HashMap<String, VisitStats>,
+    cancel: Option<&dyn Fn() -> bool>,
+) -> Vec<PathBuf> {
     let parts = parse_query(query);
     if parts.name_query.is_empty() {
         return vec![];
@@ -94,12 +113,17 @@ pub fn search(
     } else {
         vec![]
     };
+    let is_cancelled = || cancel.map(|f| f()).unwrap_or(false);
 
-    let mut matches: Vec<PathBuf> = WalkDir::new(root)
+    let mut matches: Vec<PathBuf> = Vec::new();
+    let walker = WalkDir::new(root)
         .max_depth(max_depth)
         .follow_links(false)
         .into_iter()
         .filter_entry(|e| {
+            if is_cancelled() {
+                return false;
+            }
             if !e.file_type().is_dir() {
                 return false;
             }
@@ -114,27 +138,35 @@ pub fn search(
                 return false;
             }
             true
-        })
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_dir())
-        .filter(|e| {
-            let name = e.file_name().to_string_lossy().to_lowercase();
-            let name_matches =
-                name.contains(&name_query_lower) || matches_fuzzy(&name, &name_query_lower);
-            if !name_matches {
-                return false;
+        });
+    for entry in walker {
+        if is_cancelled() {
+            return vec![];
+        }
+        let e = match entry {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        if !e.file_type().is_dir() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        let name_matches =
+            name.contains(&name_query_lower) || matches_fuzzy(&name, &name_query_lower);
+        if !name_matches {
+            continue;
+        }
+        if !path_filters.is_empty() {
+            let path_str = e.path().to_string_lossy().to_lowercase();
+            if !path_filters.iter().all(|pf| path_str.contains(pf.as_str())) {
+                continue;
             }
-            if !path_filters.is_empty() {
-                let path_str = e.path().to_string_lossy().to_lowercase();
-                if !path_filters.iter().all(|pf| path_str.contains(pf.as_str())) {
-                    return false;
-                }
-            }
-            true
-        })
-        .map(|e| e.path().to_path_buf())
-        .filter(|p| p != root)
-        .collect();
+        }
+        let path = e.path().to_path_buf();
+        if path != *root {
+            matches.push(path);
+        }
+    }
 
     sort_matches(&mut matches, &name_query_lower, frecency);
     matches
