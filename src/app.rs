@@ -49,8 +49,17 @@ impl App {
         }
     }
 
+    /// True when the main list is showing pins rather than directory matches.
+    pub fn is_pin_view(&self) -> bool {
+        self.is_pin_mode() || (self.results.matches.is_empty() && !self.matching_pins().is_empty())
+    }
+
     pub fn visible_count(&self) -> usize {
-        self.results.matches.len()
+        if self.is_pin_view() {
+            self.matching_pins().len()
+        } else {
+            self.results.matches.len()
+        }
     }
 
     pub fn clamp_selected(&mut self) {
@@ -371,6 +380,25 @@ mod tests {
         assert_eq!(pin_names(&app), vec!["work"]);
         let empty = app_with("", &[("z", "/z"), ("a", "/a")]);
         assert_eq!(pin_names(&empty), vec!["a", "z"]);
+    }
+
+    #[test]
+    fn pin_list_navigation_uses_pin_matches() {
+        let mut app = app_with("@", &[("a", "/tmp/a"), ("ab", "/tmp/ab"), ("b", "/tmp/b")]);
+        assert!(app.is_pin_view());
+        assert_eq!(app.visible_count(), 3);
+        app.move_down();
+        assert_eq!(app.selected, 1);
+        app.move_down();
+        assert_eq!(app.selected, 2);
+        app.move_down();
+        assert_eq!(app.selected, 0);
+        app.page_down(10);
+        assert_eq!(app.selected, 2);
+
+        let filtered = app_with("proj", &[("work", "/projects/xyz")]);
+        assert!(filtered.is_pin_view());
+        assert_eq!(filtered.visible_count(), 1);
     }
 
     #[test]

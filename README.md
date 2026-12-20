@@ -2,7 +2,7 @@
 
 **cd at the speed of thought. browse files without leaving the terminal.**
 
-[![version](https://img.shields.io/badge/version-0.5.0-lightgrey?style=flat-square)](https://github.com/Samujalphukan228/jump-cli/releases)
+[![version](https://img.shields.io/badge/version-0.6.0-lightgrey?style=flat-square)](https://github.com/Samujalphukan228/jump-cli/releases)
 [![license](https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square)](LICENSE)
 
 **`jump`** — fuzzy directory search with a live TUI, pins, frecency, and shell integration for bash, zsh, and fish.
@@ -150,6 +150,20 @@ Panels scroll to keep the selection visible, show the visible range (`start-end/
 
 Results are ranked local-first, then exact → prefix → contains → fuzzy. Fuzzy scoring prefers consecutive hits, word boundaries, and early matches; frecency breaks remaining ties.
 
+### Interface
+
+The TUI uses the **Midnight** design system: a deep-ink background with an azure accent and amber pins, laid out in a centered 104-column column.
+
+- **Top bar** — brand pill, current directory, and version.
+- **Search field** — rounded field with a live scope/pin/search status chip on the right.
+- **Results** — an open canvas (no card borders) with a selection rail, highlighted matched characters, primary directory name with its parent path, and compact local/global/pin tags. A slim pins sidebar appears beside results on wider terminals.
+- **Pins view** — typing `@` (or when only pins match) switches to a full-width pins list with an optional recent-directories sidebar.
+- **Footer** — keycap hints on the left and the selected target or status message on the right.
+- **Dashboard** (`jump --list`) — two-line history and pin rows (name + relative age, path + visits) in responsive split panes.
+- **Jump flash** — a centered success card with the destination name and path.
+
+Empty and searching states use centered glyph/title/subtitle placeholders, and very small terminals fall back to a compact single-column layout.
+
 ---
 
 ## How search works
@@ -270,13 +284,13 @@ jump-cli/
 │   ├── search.rs       # query parsing, fuzzy scoring, traversal, ranking/merge
 │   ├── store.rs        # atomic/locked JSON store, schema migration, prune
 │   ├── app.rs          # TUI state, editing, pin matching, completion
-│   ├── utils.rs        # tilde/path resolution, formatting, rank badges
+│   ├── utils.rs        # tilde/path resolution, relative-time formatting
 │   └── ui/
 │       ├── tui.rs      # jump TUI event loop, search jobs, pin/scope toggles
 │       ├── dashboard.rs# interactive --list history/pins dashboard
 │       ├── draw.rs     # TUI layout
 │       ├── components.rs
-│       ├── chrome.rs   # VOID design primitives
+│       ├── chrome.rs   # Midnight design primitives
 │       ├── helpers.rs  # terminal init/restore
 │       └── layout.rs   # mouse hit-testing layout
 └── LICENSE

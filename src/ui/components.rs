@@ -1,33 +1,252 @@
 // src/ui/components.rs
 
 use ratatui::{
-    layout::Rect,
+    layout::{Alignment, Margin, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{List, ListItem, ListState, Paragraph},
+    widgets::Paragraph,
     Frame,
 };
 use std::path::{Path, PathBuf};
 
 use crate::app::App;
 use crate::config::*;
-use crate::search::match_rank;
+use crate::search::parse_query;
 use crate::ui::chrome::{
-    draw_card_frame, draw_command_field, draw_empty_state, draw_hint_bar, draw_jump_success,
-    draw_scroll_track, draw_section_head, idx_span, rail_span, spinner, Hint,
+    cursor_blink, draw_box, draw_empty_state, draw_hint_bar, draw_jump_success, draw_pane_header,
+    draw_scroll_track, render_split_line, spans_width, spinner, truncate_text, Hint,
 };
-use crate::utils::{rank_badge, shorten_path};
+use crate::utils::{shorten_path, time_ago_label};
+
+fn dir_parts(path: &Path) -> (String, String) {
+    let short = shorten_path(path);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| short.clone());
+    let parent = path
+        .parent()
+        .map(shorten_path)
+        .filter(|p| !p.is_empty())
+        .unwrap_or_default();
+    (name, parent)
+}
+
+/// Mark which characters of `name` are matched by `query` (substring first, then fuzzy).
+fn highlight_mask(name: &str, query: &str) -> Vec<bool> {
+    let chars: Vec<char> = name.chars().collect();
+    let mut mask = vec![false; chars.len()];
+    let q: Vec<char> = query
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect();
+    if q.is_empty() || chars.is_empty() {
+        return mask;
+    }
+    let lower: Vec<char> = chars
+        .iter()
+        .map(|c| c.to_lowercase().next().unwrap_or(*c))
+        .collect();
+    if q.len() <= lower.len() {
+        if let Some(pos) = lower.windows(q.len()).position(|w| w == q.as_slice()) {
+            for slot in mask.iter_mut().skip(pos).take(q.len()) {
+                *slot = true;
+            }
+            return mask;
+        }
+    }
+    let mut qi = 0usize;
+    for (i, ch) in lower.iter().enumerate() {
+        if qi < q.len() && *ch == q[qi] {
+            mask[i] = true;
+            qi += 1;
+        }
+    }
+    if qi == q.len() {
+        mask
+    } else {
+        vec![false; chars.len()]
+    }
+}
+
+fn highlight_spans(name: &str, query: &str, base: Style, matched: Style) -> Vec<Span<'static>> {
+    let chars: Vec<char> = name.chars().collect();
+    let mask = highlight_mask(name, query);
+    if chars.is_empty() {
+        return vec![];
+    }
+    if !mask.iter().any(|m| *m) {
+        return vec![Span::styled(name.to_string(), base)];
+    }
+    let mut spans = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let on = mask[i];
+        let start = i;
+        while i < chars.len() && mask[i] == on {
+            i += 1;
+        }
+        let chunk: String = chars[start..i].iter().collect();
+        spans.push(Span::styled(chunk, if on { matched } else { base }));
+    }
+    spans
+}
+
+fn recent_entries(app: &App) -> Vec<(&String, f64, u64, u64)> {
+    let mut entries: Vec<(&String, f64, u64, u64)> = app
+        .frecency
+        .iter()
+        .filter(|(_, s)| s.visits > 0)
+        .map(|(k, s)| (k, app.frecency_score(k), s.visits, s.last))
+        .filter(|(_, score, _, _)| *score > 0.0)
+        .collect();
+    entries.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(b.0))
+    });
+    entries
+}
 
 pub fn draw_search_bar(f: &mut Frame, app: &App, area: Rect) {
-    draw_command_field(
-        f,
-        area,
-        "⌕",
-        &app.input,
-        app.cursor,
-        "where do you want to go?",
-        app.results.searching.then_some(app.results.tick),
+    if area.width < 8 || area.height < 3 {
+        let line = vec![
+            Span::styled(
+                "❯ ",
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(app.input.clone(), Style::default().fg(TEXT_BRIGHT)),
+        ];
+        f.render_widget(
+            Paragraph::new(Line::from(line)).style(Style::default().bg(BG_INSET)),
+            area,
+        );
+        return;
+    }
+
+    let active = !app.input.is_empty() || app.results.searching || app.is_pin_mode();
+    let border = if app.is_pin_mode() {
+        ACCENT_DIM
+    } else if active {
+        BORDER_BRIGHT
+    } else {
+        BORDER
+    };
+    draw_box(f, area, BG_INSET, border);
+
+    let inner = area.inner(Margin::new(2, 1));
+    if inner.height == 0 || inner.width < 4 {
+        return;
+    }
+
+    let searching = app.results.searching;
+    let (dot, label, dot_fg, label_fg) = if app.is_pin_mode() {
+        ("@", "PIN MODE", PIN, PIN)
+    } else if searching {
+        (spinner(app.results.tick), "SEARCHING", ACCENT, TEXT_DIM)
+    } else if app.local_enabled {
+        ("●", "LOCAL + GLOBAL", ACCENT, TEXT_DIM)
+    } else {
+        ("○", "GLOBAL ONLY", MUTED, MUTED)
+    };
+    let dot_span = format!(" {} ", dot);
+    let label_span = format!("{} ", label);
+    let chip_w = dot_span.chars().count() + label_span.chars().count();
+    let show_chip = chip_w + 10 <= inner.width as usize;
+
+    let left_w = if show_chip {
+        inner.width.saturating_sub(chip_w as u16 + 1)
+    } else {
+        inner.width
+    };
+
+    let prompt_color = if app.is_pin_mode() { PIN } else { ACCENT };
+    let mut spans = vec![
+        Span::styled(
+            "❯",
+            Style::default()
+                .fg(prompt_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+    ];
+
+    let available = left_w.saturating_sub(2) as usize;
+    if app.input.is_empty() {
+        if available > 0 {
+            spans.push(Span::styled(
+                if cursor_blink() { "▏" } else { " " },
+                Style::default()
+                    .fg(ACCENT_BRIGHT)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(
+                truncate_text(
+                    "Search directories, @pins, or ./paths",
+                    available.saturating_sub(1),
+                ),
+                Style::default().fg(MUTED),
+            ));
+        }
+    } else if available > 0 {
+        let chars: Vec<char> = app.input.chars().collect();
+        let cursor_idx = app.input[..app.cursor.min(app.input.len())]
+            .chars()
+            .count()
+            .min(chars.len());
+        let start = cursor_idx.saturating_sub(available.saturating_sub(1));
+        let end = (start + available).min(chars.len());
+        let before: String = chars[start..cursor_idx.min(end)].iter().collect();
+        if !before.is_empty() {
+            spans.push(Span::styled(before, Style::default().fg(TEXT_BRIGHT)));
+        }
+        let cursor_style = Style::default()
+            .fg(ACCENT_BRIGHT)
+            .add_modifier(Modifier::BOLD);
+        if cursor_idx < chars.len() {
+            let current = chars[cursor_idx].to_string();
+            let current_style = if cursor_blink() {
+                cursor_style
+            } else {
+                Style::default().fg(TEXT_BRIGHT)
+            };
+            spans.push(Span::styled(current, current_style));
+            let after: String = chars[cursor_idx + 1..end].iter().collect();
+            if !after.is_empty() {
+                spans.push(Span::styled(after, Style::default().fg(TEXT_BRIGHT)));
+            }
+        } else {
+            spans.push(Span::styled(
+                if cursor_blink() { "▏" } else { " " },
+                cursor_style,
+            ));
+        }
+    }
+
+    f.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(BG_INSET)),
+        Rect::new(inner.x, inner.y, left_w, 1),
     );
+
+    if show_chip {
+        let chip_x = inner.x + inner.width - chip_w as u16;
+        let chip = Line::from(vec![
+            Span::styled(
+                dot_span,
+                Style::default()
+                    .fg(dot_fg)
+                    .bg(BG_CARD)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(label_span, Style::default().fg(label_fg).bg(BG_CARD)),
+        ]);
+        f.render_widget(
+            Paragraph::new(chip).style(Style::default().bg(BG_CARD)),
+            Rect::new(chip_x, inner.y, chip_w as u16, 1),
+        );
+    }
 }
 
 pub fn draw_matches_panel(f: &mut Frame, app: &mut App, area: Rect) -> Rect {
@@ -37,313 +256,549 @@ pub fn draw_matches_panel(f: &mut Frame, app: &mut App, area: Rect) -> Rect {
     let tick = app.results.tick;
     let matches: Vec<PathBuf> = app.results.matches.clone();
 
-    let base_label = if searching && matches.is_empty() {
-        format!("{} scanning", spinner(tick))
-    } else if matches.is_empty() && !query.is_empty() {
-        "no matches".to_string()
-    } else if matches.is_empty() {
-        "awaiting input".to_string()
+    let badge = if matches.is_empty() {
+        None
     } else {
-        let total = matches.len();
-        let ind = if searching { " · live" } else { "" };
-        if local_count > 0 && local_count < total {
-            format!(
-                "{} results · {} local · {} global{}",
-                total,
-                local_count,
-                total - local_count,
-                ind
-            )
-        } else {
-            format!("{} results{}", total, ind)
+        Some(matches.len().to_string())
+    };
+    let mut right: Vec<Span<'static>> = Vec::new();
+    if searching {
+        right.push(Span::styled(
+            format!("{} live", spinner(tick)),
+            Style::default().fg(ACCENT),
+        ));
+    }
+    if !matches.is_empty() {
+        if searching {
+            right.push(Span::styled("   ", Style::default()));
         }
-    };
-    let scope = if app.local_enabled {
-        "local+global"
-    } else {
-        "global only"
-    };
-    let right_label = format!("{} · {}", base_label, scope);
+        let total = matches.len();
+        right.push(Span::styled(
+            format!("● {} local", local_count),
+            Style::default().fg(ACCENT),
+        ));
+        right.push(Span::styled("   ", Style::default()));
+        right.push(Span::styled(
+            format!("○ {} global", total.saturating_sub(local_count)),
+            Style::default().fg(MUTED),
+        ));
+    } else if !query.is_empty() && !searching {
+        right.push(Span::styled("no matches", Style::default().fg(MUTED)));
+    }
 
-    let head = Rect::new(area.x, area.y, area.width, 1);
-    let body = Rect::new(
+    if area.height == 0 {
+        return area;
+    }
+    let header = Rect::new(area.x, area.y, area.width, 1);
+    draw_pane_header(f, header, ACCENT, "RESULTS", badge.as_deref(), true, right);
+
+    let rows = Rect::new(
         area.x,
-        area.y + 1,
+        area.y + 2.min(area.height),
         area.width,
-        area.height.saturating_sub(1),
+        area.height.saturating_sub(2),
     );
-
-    draw_section_head(f, head, "RESULTS", &right_label);
-
-    if query.is_empty() {
-        draw_frecency_suggestions(f, app, body);
-        return body;
+    if rows.height == 0 || rows.width == 0 {
+        return rows;
     }
 
     if matches.is_empty() {
         if searching {
             draw_empty_state(
                 f,
-                body,
+                rows,
                 spinner(tick),
-                "Searching filesystem",
-                "Results appear as they are found",
+                "Searching…",
+                "Scanning nearby and configured folders",
             );
         } else {
             draw_empty_state(
                 f,
-                body,
+                rows,
                 "∅",
                 "Nothing matched",
-                "Try a shorter query or different segment",
+                "Try fewer words or a different spelling",
             );
         }
-        return body;
+        return rows;
     }
 
-    let list_height = body.height as usize;
+    let list_height = rows.height as usize;
     app.adjust_scroll(list_height);
     let scroll_offset = app.scroll_offset;
     let selected = app.selected;
-
-    let items: Vec<ListItem> = matches
-        .iter()
-        .enumerate()
-        .skip(scroll_offset)
-        .take(list_height)
-        .map(|(idx, path)| {
-            let is_sel = idx == selected;
-            let is_local = idx < local_count;
-            let bg = if is_sel { BG_SELECTED } else { BG };
-            let ps = path.to_string_lossy();
-            let score = app.frecency_score(&ps);
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| ps.to_string());
-            let dp = shorten_path(path);
-            let parent = dp
-                .rfind('/')
-                .map(|p| format!("{}/", &dp[..p]))
-                .unwrap_or_default();
-            let rank = match_rank(path, &query);
-            let (bt, bc) = rank_badge(rank);
-
-            let freq = if score > 0.0 {
-                Span::styled(
-                    format!("{:>4.0} ", score),
-                    Style::default().fg(ACCENT_SOFT).bg(bg),
-                )
-            } else {
-                Span::styled("     ", Style::default().bg(bg))
-            };
-
-            let scope = if is_local {
-                Span::styled("local ", Style::default().fg(TEXT_DIM).bg(bg))
-            } else {
-                Span::styled("global", Style::default().fg(GHOST).bg(bg))
-            };
-
-            ListItem::new(Line::from(vec![
-                rail_span(is_sel),
-                idx_span(idx, is_sel),
-                Span::styled(format!("{:<6} ", bt.trim()), Style::default().fg(bc).bg(bg)),
-                scope,
-                freq,
-                Span::styled(parent, Style::default().fg(MUTED).bg(bg)),
-                Span::styled(
-                    name,
-                    if is_sel {
-                        Style::default()
-                            .fg(TEXT_BRIGHT)
-                            .bg(bg)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(TEXT).bg(bg)
-                    },
-                ),
-            ]))
-            .style(Style::default().bg(bg))
-        })
-        .collect();
+    let name_query = parse_query(&query).name_query;
 
     let track_w = if matches.len() > list_height { 1 } else { 0 };
-    let list_area = Rect {
-        width: body.width.saturating_sub(track_w),
-        ..body
-    };
-
+    let row_width = rows.width.saturating_sub(track_w);
     if track_w > 0 {
         draw_scroll_track(
             f,
-            Rect::new(body.x + list_area.width, body.y, 1, body.height),
+            Rect::new(rows.x + row_width, rows.y, 1, rows.height),
             matches.len(),
             scroll_offset,
             list_height,
         );
     }
 
-    let mut ls = ListState::default();
-    ls.select(Some(
-        selected
-            .saturating_sub(scroll_offset)
-            .min(items.len().saturating_sub(1)),
-    ));
-    f.render_stateful_widget(
-        List::new(items).highlight_style(
+    for (visible_idx, (idx, path)) in matches
+        .iter()
+        .enumerate()
+        .skip(scroll_offset)
+        .take(list_height)
+        .enumerate()
+    {
+        let is_sel = idx == selected;
+        let is_local = idx < local_count;
+        let bg = if is_sel { BG_SELECTED } else { BG };
+        let (name, parent) = dir_parts(path);
+        let is_pinned = app.pins.values().any(|p| Path::new(p) == path);
+
+        let mut meta = Vec::new();
+        if is_pinned {
+            meta.push(Span::styled("◆ ", Style::default().fg(PIN).bg(bg)));
+        }
+        if is_local {
+            meta.push(Span::styled(
+                "local",
+                Style::default()
+                    .fg(if is_sel { ACCENT_BRIGHT } else { ACCENT })
+                    .bg(bg),
+            ));
+        } else {
+            meta.push(Span::styled("global", Style::default().fg(MUTED).bg(bg)));
+        }
+        let left_budget = (row_width as usize).saturating_sub(spans_width(&meta) + 1);
+
+        let rail = if is_sel {
+            Span::styled("▌ ", Style::default().fg(ACCENT).bg(bg))
+        } else {
+            Span::styled("  ", Style::default().bg(bg))
+        };
+        let name_base = if is_sel {
             Style::default()
-                .bg(BG_SELECTED)
                 .fg(TEXT_BRIGHT)
-                .add_modifier(Modifier::BOLD),
-        ),
-        list_area,
-        &mut ls,
-    );
-    list_area
+                .bg(bg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(TEXT).bg(bg)
+        };
+        let name_match = if is_sel {
+            Style::default()
+                .fg(ACCENT_BRIGHT)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(ACCENT).bg(bg)
+        };
+        let mut left = vec![rail];
+        left.extend(highlight_spans(&name, &name_query, name_base, name_match));
+        let parent_budget = left_budget.saturating_sub(2 + name.chars().count() + 2);
+        if !parent.is_empty() && parent_budget >= 2 {
+            left.push(Span::styled("  ", Style::default().bg(bg)));
+            left.push(Span::styled(
+                truncate_text(&parent, parent_budget),
+                Style::default().fg(MUTED).bg(bg),
+            ));
+        }
+
+        let row = Rect::new(rows.x, rows.y + visible_idx as u16, row_width, 1);
+        render_split_line(f, row, left, meta, bg);
+    }
+
+    rows
 }
 
-pub fn draw_frecency_suggestions(f: &mut Frame, app: &App, area: Rect) {
-    let mut entries: Vec<(&String, f64)> = app
-        .frecency
-        .keys()
-        .map(|k| (k, app.frecency_score(k)))
-        .filter(|(_, s)| *s > 0.0)
-        .collect();
-    entries.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+fn draw_hero(f: &mut Frame, area: Rect) {
+    let lines = vec![
+        Line::from(Span::styled(
+            "◆",
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            "Where do you want to go?",
+            Style::default()
+                .fg(TEXT_BRIGHT)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            "Type to search  ·  @ for pins  ·  ./ for paths",
+            Style::default().fg(MUTED),
+        )),
+    ];
+    f.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(BG))
+            .alignment(Alignment::Center),
+        area,
+    );
+}
 
+fn recent_meta(visits: u64, last: u64) -> Vec<Span<'static>> {
+    let mut meta = Vec::new();
+    if visits > 0 {
+        meta.push(Span::styled(
+            format!("{} visits", visits),
+            Style::default().fg(MUTED),
+        ));
+    }
+    if last > 0 {
+        if !meta.is_empty() {
+            meta.push(Span::styled(" · ", Style::default().fg(GHOST)));
+        }
+        meta.push(Span::styled(
+            time_ago_label(last),
+            Style::default().fg(GHOST),
+        ));
+    }
+    meta
+}
+
+pub fn draw_start_screen(f: &mut Frame, app: &App, area: Rect) {
+    let entries = recent_entries(app);
     if entries.is_empty() {
         draw_empty_state(
             f,
             area,
             "⌕",
-            "Instant directory search",
-            "Type a folder name — src · api · config · docs",
+            "Search your directories",
+            "Type a folder name, @pin, or ./path to begin",
         );
         return;
     }
 
-    let max = entries.first().map(|(_, s)| *s).unwrap_or(1.0);
-    let max_rows = area.height as usize;
-    let mut lines: Vec<Line> = vec![Line::from(vec![Span::styled(
-        "  RECENT",
-        Style::default().fg(GHOST).add_modifier(Modifier::BOLD),
-    )])];
-
-    for (i, (path, score)) in entries.iter().take(max_rows.saturating_sub(1)).enumerate() {
-        let pb = PathBuf::from(path.as_str());
-        let name = pb
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| path.to_string());
-        let short = shorten_path(&pb);
-        let parent = short
-            .rfind('/')
-            .map(|p| format!("{}/", &short[..p]))
-            .unwrap_or_default();
-        let bar = crate::ui::chrome::progress_meter(*score, max, 8);
-        lines.push(Line::from(vec![
-            Span::styled(format!("  {:>02} ", i + 1), Style::default().fg(GHOST)),
-            Span::styled(format!("{} ", bar), Style::default().fg(TEXT_DIM)),
-            Span::styled(format!("{:>4.0} ", score), Style::default().fg(ACCENT_SOFT)),
-            Span::styled(parent, Style::default().fg(MUTED)),
-            Span::styled(name, Style::default().fg(TEXT)),
-        ]));
+    let mut y = area.y;
+    if area.height >= 10 {
+        let hero = Rect::new(area.x, y, area.width, 3);
+        draw_hero(f, hero);
+        y += 4;
     }
-    f.render_widget(Paragraph::new(lines), area);
+
+    let remaining = area.height.saturating_sub(y.saturating_sub(area.y));
+    if remaining == 0 {
+        return;
+    }
+    let header = Rect::new(area.x, y, area.width, 1);
+    draw_pane_header(
+        f,
+        header,
+        ACCENT_DIM,
+        "RECENT",
+        Some(&entries.len().to_string()),
+        true,
+        vec![Span::styled("frecency ranked", Style::default().fg(GHOST))],
+    );
+    if remaining < 3 {
+        return;
+    }
+    let rows = Rect::new(area.x, y + 2, area.width, remaining - 2);
+    for (i, (path, _score, visits, last)) in entries.iter().take(rows.height as usize).enumerate() {
+        let pb = PathBuf::from(path.as_str());
+        let (name, parent) = dir_parts(&pb);
+        let right = recent_meta(*visits, *last);
+        let left_budget = (rows.width as usize).saturating_sub(spans_width(&right) + 1);
+        let mut left = vec![
+            Span::styled("  ", Style::default()),
+            Span::styled(name.clone(), Style::default().fg(TEXT)),
+        ];
+        let parent_budget = left_budget.saturating_sub(2 + name.chars().count() + 2);
+        if !parent.is_empty() && parent_budget >= 2 {
+            left.push(Span::raw("  "));
+            left.push(Span::styled(
+                truncate_text(&parent, parent_budget),
+                Style::default().fg(MUTED),
+            ));
+        }
+        let row = Rect::new(rows.x, rows.y + i as u16, rows.width, 1);
+        render_split_line(f, row, left, right, BG);
+    }
 }
 
-pub fn draw_pins_sidebar(f: &mut Frame, area: Rect, pins: &[(&String, &String)]) {
-    let inner = draw_card_frame(f, area, &format!("PINS · {}", pins.len()));
+pub fn draw_recents_sidebar(f: &mut Frame, app: &App, area: Rect) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let entries: Vec<(&String, f64, u64, u64)> = recent_entries(app);
 
-    let items: Vec<ListItem> = pins
-        .iter()
-        .take(inner.height as usize)
-        .map(|(name, path)| {
-            let pb = PathBuf::from(path.as_str());
-            let dn = pb
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| path.to_string());
-            ListItem::new(Line::from(vec![
-                Span::styled(
-                    format!("@{}", name),
-                    Style::default()
-                        .fg(TEXT_BRIGHT)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(" → ", Style::default().fg(GHOST)),
-                Span::styled(dn, Style::default().fg(TEXT_DIM)),
-            ]))
-        })
-        .collect();
-    f.render_widget(List::new(items), inner);
-}
-
-pub fn draw_pins_full(f: &mut Frame, app: &App, area: Rect, pins: &[(&String, &String)]) -> Rect {
-    let inner = draw_card_frame(f, area, &format!("PINS · {}", pins.len()));
-
-    if pins.is_empty() {
+    let badge = entries.len().to_string();
+    draw_pane_header(
+        f,
+        Rect::new(area.x, area.y, area.width, 1),
+        ACCENT_DIM,
+        "RECENT",
+        Some(&badge),
+        false,
+        vec![],
+    );
+    if area.height < 3 {
+        return;
+    }
+    let rows = Rect::new(area.x, area.y + 2, area.width, area.height - 2);
+    if entries.is_empty() {
         draw_empty_state(
             f,
-            inner,
-            "@",
-            "No pins yet",
-            "jump --pin work  to bookmark a folder",
+            rows,
+            "·",
+            "No recent places",
+            "Directories you jump to show up here",
         );
-        return inner;
+        return;
+    }
+    for (i, (path, _score, _visits, last)) in entries.iter().take(rows.height as usize).enumerate()
+    {
+        let pb = PathBuf::from(path.as_str());
+        let (name, parent) = dir_parts(&pb);
+        let mut right = Vec::new();
+        if *last > 0 {
+            right.push(Span::styled(
+                time_ago_label(*last),
+                Style::default().fg(GHOST),
+            ));
+        }
+        let left_budget = (rows.width as usize).saturating_sub(spans_width(&right) + 1);
+        let mut left = vec![
+            Span::styled("  ", Style::default()),
+            Span::styled(name.clone(), Style::default().fg(TEXT_DIM)),
+        ];
+        let parent_budget = left_budget.saturating_sub(2 + name.chars().count() + 2);
+        if !parent.is_empty() && parent_budget >= 2 {
+            left.push(Span::raw("  "));
+            left.push(Span::styled(
+                truncate_text(&parent, parent_budget),
+                Style::default().fg(GHOST),
+            ));
+        }
+        let row = Rect::new(rows.x, rows.y + i as u16, rows.width, 1);
+        render_split_line(f, row, left, right, BG);
+    }
+}
+
+pub fn draw_pins_sidebar(f: &mut Frame, area: Rect, pins: &[(String, String)]) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let badge = pins.len().to_string();
+    draw_pane_header(
+        f,
+        Rect::new(area.x, area.y, area.width, 1),
+        PIN,
+        "PINS",
+        Some(&badge),
+        false,
+        vec![],
+    );
+    if area.height < 3 {
+        return;
+    }
+    let rows = Rect::new(area.x, area.y + 2, area.width, area.height - 2);
+    if pins.is_empty() {
+        draw_empty_state(f, rows, "◆", "No pins", "ctrl+t pins a folder");
+        return;
     }
 
-    let items: Vec<ListItem> = pins
+    let rows_h = rows.height as usize;
+    let two_line_cap = rows_h / 2;
+    let overflow = pins.len() > two_line_cap;
+    let capacity = if overflow {
+        rows_h.saturating_sub(1) / 2
+    } else {
+        two_line_cap
+    };
+    if capacity == 0 {
+        // Very tight layout: fall back to a single compact line.
+        let (name, _) = &pins[0];
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("  ", Style::default()),
+                Span::styled(format!("@{}", name), Style::default().fg(PIN)),
+            ])),
+            Rect::new(rows.x, rows.y, rows.width, 1),
+        );
+        return;
+    }
+
+    for (i, (name, path)) in pins.iter().take(capacity).enumerate() {
+        let pb = PathBuf::from(path.as_str());
+        let (dir_name, _) = dir_parts(&pb);
+        let y = rows.y + (i * 2) as u16;
+        render_split_line(
+            f,
+            Rect::new(rows.x, y, rows.width, 1),
+            vec![
+                Span::styled("  ", Style::default()),
+                Span::styled(
+                    format!("@{}", name),
+                    Style::default().fg(PIN).add_modifier(Modifier::BOLD),
+                ),
+            ],
+            vec![],
+            BG,
+        );
+        if rows_h > i * 2 + 1 {
+            render_split_line(
+                f,
+                Rect::new(rows.x, y + 1, rows.width, 1),
+                vec![
+                    Span::styled("  ", Style::default()),
+                    Span::styled(
+                        truncate_text(&dir_name, rows.width.saturating_sub(4) as usize),
+                        Style::default().fg(TEXT_DIM),
+                    ),
+                ],
+                vec![],
+                BG,
+            );
+        }
+    }
+    if overflow && capacity * 2 < rows_h {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!("  +{} more", pins.len() - capacity),
+                Style::default().fg(GHOST),
+            ))),
+            Rect::new(rows.x, rows.y + (capacity * 2) as u16, rows.width, 1),
+        );
+    }
+}
+
+pub fn draw_pins_full(f: &mut Frame, app: &mut App, area: Rect, pins: &[(String, String)]) -> Rect {
+    if area.height == 0 {
+        return area;
+    }
+    let mut right = Vec::new();
+    if let Some(raw) = app.pin_query() {
+        if !raw.is_empty() {
+            right.push(Span::styled(format!("@{raw}"), Style::default().fg(PIN)));
+        }
+    }
+    let badge = pins.len().to_string();
+    draw_pane_header(
+        f,
+        Rect::new(area.x, area.y, area.width, 1),
+        PIN,
+        "PINS",
+        Some(&badge),
+        true,
+        right,
+    );
+
+    let rows = Rect::new(
+        area.x,
+        area.y + 2.min(area.height),
+        area.width,
+        area.height.saturating_sub(2),
+    );
+    if rows.height == 0 || rows.width == 0 {
+        return rows;
+    }
+
+    if pins.is_empty() {
+        let (title, subtitle) = if let Some(raw) = app.pin_query() {
+            (
+                format!("No pins match @{}", raw),
+                "Try another name, or pin a folder with jump --pin NAME",
+            )
+        } else {
+            (
+                "No pins yet".to_string(),
+                "Press ctrl+t in the TUI, or run jump --pin NAME",
+            )
+        };
+        draw_empty_state(f, rows, "@", &title, subtitle);
+        return rows;
+    }
+
+    let list_height = rows.height as usize;
+    app.adjust_scroll(list_height);
+    let scroll_offset = app.scroll_offset;
+    let selected = app.selected;
+
+    let track_w = if pins.len() > list_height { 1 } else { 0 };
+    let row_width = rows.width.saturating_sub(track_w);
+    if track_w > 0 {
+        draw_scroll_track(
+            f,
+            Rect::new(rows.x + row_width, rows.y, 1, rows.height),
+            pins.len(),
+            scroll_offset,
+            list_height,
+        );
+    }
+
+    for (visible_idx, (idx, (name, path))) in pins
         .iter()
         .enumerate()
-        .map(|(idx, (name, path))| {
-            let is_sel = idx == app.selected;
-            let bg = if is_sel { BG_SELECTED } else { BG_CARD };
-            let short = shorten_path(&PathBuf::from(path.as_str()));
-            ListItem::new(Line::from(vec![
-                rail_span(is_sel),
-                idx_span(idx, is_sel),
-                Span::styled(
-                    format!("@{:<10} ", name),
-                    Style::default()
-                        .fg(TEXT_BRIGHT)
-                        .bg(bg)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled("→ ", Style::default().fg(GHOST).bg(bg)),
-                Span::styled(
-                    short,
-                    if is_sel {
-                        Style::default()
-                            .fg(TEXT_BRIGHT)
-                            .bg(bg)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(TEXT).bg(bg)
-                    },
-                ),
-            ]))
-            .style(Style::default().bg(bg))
-        })
-        .collect();
+        .skip(scroll_offset)
+        .take(list_height)
+        .enumerate()
+    {
+        let is_sel = idx == selected;
+        let bg = if is_sel { BG_SELECTED } else { BG };
+        let pb = PathBuf::from(path.as_str());
+        let short = shorten_path(&pb);
+        let exists = pb.is_dir();
+        let visits = app
+            .frecency
+            .get(path.as_str())
+            .map(|s| s.visits)
+            .unwrap_or(0);
 
-    let mut ls = ListState::default();
-    ls.select(Some(app.selected.min(items.len().saturating_sub(1))));
-    f.render_stateful_widget(
-        List::new(items)
-            .highlight_style(Style::default().bg(BG_SELECTED))
-            .highlight_symbol(""),
-        inner,
-        &mut ls,
-    );
-    inner
+        let rail = if is_sel {
+            Span::styled("▌ ", Style::default().fg(ACCENT).bg(bg))
+        } else {
+            Span::styled("  ", Style::default().bg(bg))
+        };
+        let meta = if !exists {
+            vec![Span::styled("missing", Style::default().fg(DANGER).bg(bg))]
+        } else if visits > 0 {
+            vec![Span::styled(
+                format!("{} visits", visits),
+                Style::default().fg(MUTED).bg(bg),
+            )]
+        } else {
+            vec![]
+        };
+        let left_budget = (row_width as usize).saturating_sub(spans_width(&meta) + 1);
+        let pin_label = format!("@{}", name);
+        let path_budget = left_budget.saturating_sub(2 + 2 + pin_label.chars().count() + 2);
+        let mut left = vec![
+            rail,
+            Span::styled("◆ ", Style::default().fg(PIN).bg(bg)),
+            Span::styled(
+                pin_label,
+                Style::default().fg(PIN).bg(bg).add_modifier(Modifier::BOLD),
+            ),
+        ];
+        if path_budget >= 2 {
+            left.push(Span::styled("  ", Style::default().bg(bg)));
+            left.push(Span::styled(
+                truncate_text(&short, path_budget),
+                Style::default().fg(TEXT_DIM).bg(bg),
+            ));
+        }
+
+        let row = Rect::new(rows.x, rows.y + visible_idx as u16, row_width, 1);
+        render_split_line(f, row, left, meta, bg);
+    }
+
+    rows
 }
 
 pub fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
-    let trail = app.status.clone().or_else(|| {
+    let trail_owned: Option<(String, ratatui::style::Color)> = if let Some(status) = &app.status {
+        Some((status.clone(), ACCENT_BRIGHT))
+    } else if app.is_pin_view() {
+        let pins = app.matching_pins();
+        pins.get(app.selected.min(pins.len().saturating_sub(1)))
+            .map(|(_, p)| (format!("→ {}", shorten_path(Path::new(p.as_str()))), MUTED))
+    } else {
         app.selected_path()
-            .map(|p| format!("→ {}", shorten_path(p)))
-    });
+            .map(|p| (format!("→ {}", shorten_path(p)), MUTED))
+    };
+
+    let trail = trail_owned
+        .as_ref()
+        .map(|(text, color)| (text.as_str(), *color));
     draw_hint_bar(
         f,
         area,
@@ -373,7 +828,7 @@ pub fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
                 label: "close",
             },
         ],
-        trail.as_deref(),
+        trail,
     );
 }
 
@@ -382,10 +837,24 @@ pub fn draw_jump_flash(f: &mut Frame, target: &Path) {
     let name = target
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let parent = short
-        .rfind('/')
-        .map(|p| format!("{}/", &short[..p]))
-        .unwrap_or_default();
-    draw_jump_success(f, f.area(), &parent, &name);
+        .unwrap_or_else(|| short.clone());
+    draw_jump_success(f, f.area(), &name, &short);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn highlight_mask_prefers_substring_then_fuzzy() {
+        assert_eq!(
+            highlight_mask("nexxupp-web", "web"),
+            vec![false, false, false, false, false, false, false, false, true, true, true]
+        );
+        let fuzzy = highlight_mask("nexxupp-backend", "nxb");
+        assert_eq!(fuzzy.iter().filter(|m| **m).count(), 3);
+        assert!(fuzzy[0] && fuzzy[2] && fuzzy[8]);
+        assert!(highlight_mask("alpha", "zzz").iter().all(|m| !*m));
+        assert!(highlight_mask("alpha", "").iter().all(|m| !*m));
+    }
 }

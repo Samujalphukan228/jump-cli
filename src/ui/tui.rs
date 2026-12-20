@@ -166,24 +166,14 @@ fn toggle_pin(app: &mut App) -> String {
 }
 
 fn resolve_selection(app: &App) -> Option<PathBuf> {
-    if app.is_pin_mode() {
+    if app.is_pin_view() {
         let pins = app.matching_pins();
         return pins
             .get(app.selected)
             .map(|(_, path)| PathBuf::from(path.as_str()))
             .filter(|p| p.exists());
     }
-    let pin_view =
-        !app.input.is_empty() && app.results.matches.is_empty() && !app.matching_pins().is_empty();
-    let pin_only = app.input.is_empty() && !app.pins.is_empty() && app.results.matches.is_empty();
-    if pin_view || pin_only {
-        let pins = app.matching_pins();
-        pins.get(app.selected)
-            .map(|(_, path)| PathBuf::from(path.as_str()))
-            .filter(|p| p.exists())
-    } else {
-        app.selected_path().cloned()
-    }
+    app.selected_path().cloned()
 }
 
 pub fn run_tui(
@@ -427,15 +417,7 @@ fn handle_mouse(
                 .layout
                 .row_at(mouse.column, mouse.row, app.scroll_offset)
             {
-                let count = if app.is_pin_mode()
-                    || (app.results.matches.is_empty()
-                        && (!app.matching_pins().is_empty() || app.input.is_empty()))
-                {
-                    app.matching_pins().len()
-                } else {
-                    app.results.matches.len()
-                };
-                if idx < count {
+                if idx < app.visible_count() {
                     let now = Instant::now();
                     let double = last_click
                         .map(|(t, c, r, i)| {

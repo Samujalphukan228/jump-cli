@@ -1,7 +1,5 @@
 // src/utils.rs
 
-use crate::config::*;
-use ratatui::style::Color;
 use std::path::{Path, PathBuf};
 
 pub fn expand_tilde(input: &str) -> PathBuf {
@@ -59,12 +57,22 @@ pub fn format_time(secs: u64) -> String {
     }
 }
 
-pub fn rank_badge(rank: u8) -> (&'static str, Color) {
-    match rank {
-        0 => ("exact ", TEXT_BRIGHT),
-        1 => ("prefix", TEXT),
-        2 => ("match ", TEXT_DIM),
-        _ => ("fuzzy ", MUTED),
+/// Human-friendly relative age for a Unix timestamp (`now`, `2h ago`, …).
+pub fn time_ago_label(secs: u64) -> String {
+    let label = format_time(secs);
+    if label == "now" {
+        label
+    } else {
+        format!("{} ago", label)
+    }
+}
+
+/// Relative age where a zero timestamp means the directory has never been visited.
+pub fn format_age(secs: u64) -> String {
+    if secs == 0 {
+        "never".to_string()
+    } else {
+        time_ago_label(secs)
     }
 }
 
@@ -126,11 +134,12 @@ mod tests {
     }
 
     #[test]
-    fn rank_badges_cover_all_ranks() {
-        assert_eq!(rank_badge(0).0, "exact ");
-        assert_eq!(rank_badge(1).0, "prefix");
-        assert_eq!(rank_badge(2).0, "match ");
-        assert_eq!(rank_badge(3).0, "fuzzy ");
-        assert_eq!(rank_badge(9).0, "fuzzy ");
+    fn relative_age_helpers_handle_never_and_present() {
+        assert_eq!(format_age(0), "never");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        assert_eq!(format_age(now), "now");
     }
 }
