@@ -5,7 +5,7 @@ use crate::store::VisitStats;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
 
 pub fn match_rank(path: &PathBuf, query: &str) -> u8 {
@@ -76,6 +76,7 @@ pub fn parse_query(query: &str) -> QueryParts {
     }
 }
 
+#[allow(dead_code)]
 pub fn search(
     root: &PathBuf,
     query: &str,
@@ -102,6 +103,50 @@ pub fn search_with_cancel(
     frecency: &HashMap<String, VisitStats>,
     cancel: Option<&dyn Fn() -> bool>,
 ) -> Vec<PathBuf> {
+    search_inner(
+        root,
+        query,
+        max_depth,
+        respect_gitignore,
+        frecency,
+        cancel,
+        None,
+    )
+}
+
+/// Search directories and emit throttled partial snapshots while walking.
+pub fn search_streaming<F>(
+    root: &PathBuf,
+    query: &str,
+    max_depth: usize,
+    respect_gitignore: bool,
+    frecency: &HashMap<String, VisitStats>,
+    cancel: Option<&dyn Fn() -> bool>,
+    mut on_progress: F,
+) -> Vec<PathBuf>
+where
+    F: FnMut(&[PathBuf]),
+{
+    search_inner(
+        root,
+        query,
+        max_depth,
+        respect_gitignore,
+        frecency,
+        cancel,
+        Some(&mut on_progress),
+    )
+}
+
+fn search_inner(
+    root: &PathBuf,
+    query: &str,
+    max_depth: usize,
+    respect_gitignore: bool,
+    frecency: &HashMap<String, VisitStats>,
+    cancel: Option<&dyn Fn() -> bool>,
+    mut progress: Option<&mut dyn FnMut(&[PathBuf])>,
+) -> Vec<PathBuf> {
     let parts = parse_query(query);
     if parts.name_query.is_empty() {
         return vec![];
@@ -116,6 +161,8 @@ pub fn search_with_cancel(
     let is_cancelled = || cancel.map(|f| f()).unwrap_or(false);
 
     let mut matches: Vec<PathBuf> = Vec::new();
+    let mut last_emit = Instant::now();
+    let mut pending_batch = 0usize;
     let walker = WalkDir::new(root)
         .max_depth(max_depth)
         .follow_links(false)
@@ -165,6 +212,16 @@ pub fn search_with_cancel(
         let path = e.path().to_path_buf();
         if path != *root {
             matches.push(path);
+            pending_batch += 1;
+        }
+        if pending_batch >= 32 && last_emit.elapsed() >= Duration::from_millis(75) {
+            if let Some(cb) = progress.as_deref_mut() {
+                let mut snapshot = matches.clone();
+                sort_matches(&mut snapshot, &name_query_lower, frecency);
+                cb(&snapshot);
+            }
+            pending_batch = 0;
+            last_emit = Instant::now();
         }
     }
 

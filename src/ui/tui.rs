@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::app::{App, SearchResults};
-use crate::search::{merge_local_first, search_with_cancel};
+use crate::search::{merge_local_first, search_streaming, search_with_cancel};
 use crate::store::{Store, VisitStats};
 use crate::ui::components::draw_jump_flash;
 use crate::ui::draw::draw;
@@ -44,21 +44,42 @@ fn spawn_search(
         if cancelled() {
             return;
         }
+        let lc = local.len();
         *tx.lock().unwrap() = Some(SearchResults {
             query: query.clone(),
             matches: local.clone(),
-            local_count: local.len(),
+            local_count: lc,
             searching: true,
             tick: 2,
         });
         let ls: HashSet<PathBuf> = local.iter().cloned().collect();
-        let global: Vec<PathBuf> = search_with_cancel(
+        let global: Vec<PathBuf> = search_streaming(
             &root,
             &query,
             depth,
             respect_gitignore,
             &frecency,
             Some(&cancelled),
+            |snapshot| {
+                if cancelled() {
+                    return;
+                }
+                let partial: Vec<PathBuf> = snapshot
+                    .iter()
+                    .filter(|p| !ls.contains(*p))
+                    .cloned()
+                    .collect();
+                let all = merge_local_first(local.clone(), partial, &query, &frecency);
+                if let Ok(mut guard) = tx.lock() {
+                    *guard = Some(SearchResults {
+                        query: query.clone(),
+                        matches: all,
+                        local_count: lc,
+                        searching: true,
+                        tick: 2,
+                    });
+                }
+            },
         )
         .into_iter()
         .filter(|p| !ls.contains(p))
@@ -66,7 +87,6 @@ fn spawn_search(
         if cancelled() {
             return;
         }
-        let lc = local.len();
         let all = merge_local_first(local, global, &query, &frecency);
         *tx.lock().unwrap() = Some(SearchResults {
             query,
