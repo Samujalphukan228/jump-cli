@@ -52,6 +52,30 @@ pub fn matches_fuzzy(name_lower: &str, query: &str) -> bool {
     qchars.peek().is_none()
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct QueryParts {
+    pub path_filters: Vec<String>,
+    pub name_query: String,
+}
+
+/// Split a query into path segment filters and the final folder-name query.
+/// `"nexx src api"` -> path filters ["nexx", "src"], name query "api".
+pub fn parse_query(query: &str) -> QueryParts {
+    let tokens: Vec<String> = query
+        .split_whitespace()
+        .map(|t| t.to_lowercase())
+        .collect();
+    if tokens.is_empty() {
+        return QueryParts::default();
+    }
+    let name_query = tokens.last().cloned().unwrap_or_default();
+    let path_filters = tokens[..tokens.len() - 1].to_vec();
+    QueryParts {
+        path_filters,
+        name_query,
+    }
+}
+
 pub fn search(
     root: &PathBuf,
     query: &str,
@@ -59,18 +83,12 @@ pub fn search(
     respect_gitignore: bool,
     frecency: &HashMap<String, VisitStats>,
 ) -> Vec<PathBuf> {
-    if query.is_empty() {
+    let parts = parse_query(query);
+    if parts.name_query.is_empty() {
         return vec![];
     }
-
-    let parts: Vec<&str> = query.splitn(2, ' ').collect();
-    let (path_filter, name_query) = if parts.len() == 2 {
-        (Some(parts[0].to_lowercase()), parts[1])
-    } else {
-        (None, query)
-    };
-
-    let name_query_lower = name_query.to_lowercase();
+    let name_query_lower = parts.name_query;
+    let path_filters = parts.path_filters;
     let gi_patterns = if respect_gitignore {
         collect_gitignore_patterns(root, root)
     } else {
@@ -126,13 +144,13 @@ pub fn search(
         .filter(|e| {
             let name = e.file_name().to_string_lossy().to_lowercase();
             let name_matches =
-                name.contains(&name_query_lower) || matches_fuzzy(&name, name_query);
+                name.contains(&name_query_lower) || matches_fuzzy(&name, &name_query_lower);
             if !name_matches {
                 return false;
             }
-            if let Some(ref pf) = path_filter {
+            if !path_filters.is_empty() {
                 let path_str = e.path().to_string_lossy().to_lowercase();
-                if !path_str.contains(pf.as_str()) {
+                if !path_filters.iter().all(|pf| path_str.contains(pf.as_str())) {
                     return false;
                 }
             }
@@ -143,8 +161,8 @@ pub fn search(
         .collect();
 
     matches.sort_by(|a, b| {
-        let ra = match_rank(a, name_query);
-        let rb = match_rank(b, name_query);
+        let ra = match_rank(a, &name_query_lower);
+        let rb = match_rank(b, &name_query_lower);
         if ra != rb {
             return ra.cmp(&rb);
         }
