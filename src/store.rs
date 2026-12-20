@@ -188,13 +188,11 @@ impl Store {
         fs::copy(path, &backup).ok().map(|_| backup)
     }
 
-    #[allow(dead_code)]
     pub fn save(&self) {
         let path = Self::data_path();
         let _ = self.save_to(&path);
     }
 
-    #[allow(dead_code)]
     fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;

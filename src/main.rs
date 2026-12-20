@@ -38,12 +38,14 @@ fn emit_target(target: &PathBuf, output: &Option<PathBuf>) {
 
 fn main() {
     let cli = Cli::parse();
-    let store = Store::load();
+    let mut store = Store::load();
 
     // --list
     if cli.list {
-        if let Err(e) = run_list_dashboard(&store) {
-            eprintln!("TUI error: {}", e);
+        match run_list_dashboard(&mut store) {
+            Ok(Some(target)) => emit_target(&target, &cli.output),
+            Ok(None) => {}
+            Err(e) => eprintln!("TUI error: {}", e),
         }
         return;
     }
