@@ -40,7 +40,10 @@ fn emit_target(target: &PathBuf, output: &Option<PathBuf>) {
         // directory names containing newlines or trailing whitespace survive.
         let mut record = target_str.into_bytes();
         record.push(0);
-        fs::write(output_path, record).expect("Failed to write output file");
+        if let Err(e) = fs::write(output_path, record) {
+            eprintln!("error: failed to write {}: {}", output_path.display(), e);
+            std::process::exit(EXIT_ERROR);
+        }
     } else {
         println!("{}", target.display());
     }
@@ -87,9 +90,12 @@ fn main() {
     if cli.list {
         match run_list_dashboard(&mut store) {
             Ok(Some(target)) => emit_target(&target, &cli.output),
-            Ok(None) => {}
+            Ok(None) => {
+                eprintln!("cancelled.");
+                std::process::exit(EXIT_CANCELLED);
+            }
             Err(e) => {
-                eprintln!("TUI error: {}", e);
+                eprintln!("error: {}", e);
                 std::process::exit(EXIT_ERROR);
             }
         }
@@ -138,7 +144,7 @@ fn main() {
         if removed {
             eprintln!("✓ unpinned @{}", name);
         } else {
-            eprintln!("✗ no pin named @{}", name);
+            eprintln!("error: no pin named @{}", name);
             std::process::exit(EXIT_ERROR);
         }
         return;
@@ -188,13 +194,13 @@ fn main() {
     if cli.query.as_deref() == Some("-") {
         match &store.prev {
             None => {
-                eprintln!("✗ no previous directory");
+                eprintln!("error: no previous directory");
                 std::process::exit(EXIT_ERROR);
             }
             Some(prev) => {
                 let target = PathBuf::from(prev);
                 if !target.exists() {
-                    eprintln!("✗ previous dir gone: {}", prev);
+                    eprintln!("error: previous directory no longer exists: {}", prev);
                     std::process::exit(EXIT_ERROR);
                 }
                 emit_target(&target, &cli.output);
@@ -240,7 +246,7 @@ fn main() {
             if target.is_dir() {
                 emit_target(&target, &cli.output);
             } else {
-                eprintln!("✗ not a directory: {}", target.display());
+                eprintln!("error: not a directory: {}", target.display());
                 std::process::exit(EXIT_ERROR);
             }
             return;

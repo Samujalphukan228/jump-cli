@@ -123,6 +123,22 @@ Data is stored in `~/.local/share/jump/data.json`.
 
 ---
 
+## Exit status
+
+`jump` and its shell wrappers use consistent exit codes:
+
+| Code | Meaning |
+|------|---------|
+| `0` | Success (a directory was selected, or a command such as `--pin`, `--unpin`, `--rename-pin`, `--clean`, or `--completions` succeeded) |
+| `1` | Error (invalid arguments, missing path, missing pin, I/O failure) |
+| `130` | Cancelled by the user (Esc / Ctrl+C in the TUI or dashboard, or closing the dashboard without choosing a directory) |
+
+The shell wrapper propagates the binary's exit status, so `jump || ...` behaves
+as expected. Error messages go to stderr and follow an `error:` prefix; success
+confirmations use `✓`.
+
+---
+
 ## Project layout
 
 ```
