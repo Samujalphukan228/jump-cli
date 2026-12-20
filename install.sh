@@ -68,12 +68,14 @@ detect_target() {
 remove_wrapper() {
     RC=$1
     [ -f "$RC" ] || return 0
-    grep -q "jump shell wrapper" "$RC" 2>/dev/null || return 0
+    grep -Eq "jump shell wrapper|jump completions" "$RC" 2>/dev/null || return 0
 
     cp "$RC" "${RC}.bak"
     awk '
         /^# jump shell wrapper/ { skip=1; next }
         /^# end jump shell wrapper/ { skip=0; next }
+        /^# jump completions/ { skip=1; next }
+        /^# end jump completions/ { skip=0; next }
         skip { next }
         { print }
     ' "${RC}.bak" > "$RC"
@@ -96,6 +98,12 @@ uninstall() {
         rm -rf "$HOME/.local/share/jump"
         success "removed ~/.local/share/jump"
     fi
+
+    rm -f "$HOME/.local/share/bash-completion/completions/jump" \
+          "$HOME/.zsh/completions/_jump" \
+          "$HOME/.config/fish/completions/jump.fish" \
+          "$HOME/.local/share/man/man1/jump.1"
+    success "removed completions and man page"
 
     printf '\n  done. run: source %s\n\n' "$RC"
     exit 0
@@ -166,8 +174,72 @@ build_binary() {
     [ -f "$local_wrapper" ] || die "$WRAPPER_FILE missing in repository checkout"
     JUMP_SH=$(mktemp)
     cp "$local_wrapper" "$JUMP_SH"
+    if [ -f "$TMP_DIR/jump-cli/jump.1" ]; then
+        LOCAL_MAN=$(mktemp)
+        cp "$TMP_DIR/jump-cli/jump.1" "$LOCAL_MAN"
+    fi
     rm -rf "$TMP_DIR"
     success "installed $BIN_DIR/$BIN_NAME (built from source)"
+}
+
+install_completions() {
+    case "$SHELL" in
+        */zsh)
+            mkdir -p "$HOME/.zsh/completions"
+            if "$BIN_DIR/$BIN_NAME" --completions zsh > "$HOME/.zsh/completions/_jump" 2>/dev/null; then
+                success "installed zsh completions"
+            else
+                rm -f "$HOME/.zsh/completions/_jump"
+                warn "could not generate zsh completions"
+            fi
+            RC=$(detect_shell_rc)
+            if ! grep -Fq "# jump completions" "$RC" 2>/dev/null; then
+                printf '\n# jump completions\nfpath=(%s/.zsh/completions $fpath)\n# end jump completions\n' "$HOME" >> "$RC"
+            fi
+            ;;
+        */fish)
+            mkdir -p "$HOME/.config/fish/completions"
+            if "$BIN_DIR/$BIN_NAME" --completions fish > "$HOME/.config/fish/completions/jump.fish" 2>/dev/null; then
+                success "installed fish completions"
+            else
+                rm -f "$HOME/.config/fish/completions/jump.fish"
+                warn "could not generate fish completions"
+            fi
+            ;;
+        *)
+            mkdir -p "$HOME/.local/share/bash-completion/completions"
+            if "$BIN_DIR/$BIN_NAME" --completions bash > "$HOME/.local/share/bash-completion/completions/jump" 2>/dev/null; then
+                success "installed bash completions"
+            else
+                rm -f "$HOME/.local/share/bash-completion/completions/jump"
+                warn "could not generate bash completions"
+            fi
+            ;;
+    esac
+}
+
+install_man_page() {
+    MAN_DIR="$HOME/.local/share/man/man1"
+    mkdir -p "$MAN_DIR"
+    if [ -n "${LOCAL_MAN:-}" ] && [ -s "$LOCAL_MAN" ]; then
+        cp "$LOCAL_MAN" "$MAN_DIR/jump.1"
+        rm -f "$LOCAL_MAN"
+        success "installed man page (jump.1)"
+        return
+    fi
+    TMP_MAN=$(mktemp)
+    for ref in "v$VERSION" "master"; do
+        if curl -fsSL "$REPO/raw/$ref/jump.1" -o "$TMP_MAN" 2>/dev/null; then
+            break
+        fi
+    done
+    if [ -s "$TMP_MAN" ]; then
+        mv "$TMP_MAN" "$MAN_DIR/jump.1"
+        success "installed man page (jump.1)"
+    else
+        rm -f "$TMP_MAN"
+        warn "could not fetch man page"
+    fi
 }
 
 install_wrapper() {
@@ -214,6 +286,7 @@ print_header
 
 JUMP_SH=""
 WRAPPER_FILE=$(wrapper_name)
+LOCAL_MAN=""
 
 if [ "$FORCE_BUILD" -eq 1 ]; then
     install_rust_if_needed
@@ -228,6 +301,8 @@ fi
 
 install_wrapper
 ensure_path
+install_completions
+install_man_page
 
 RC=$(detect_shell_rc)
 printf '\n'

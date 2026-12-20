@@ -1,7 +1,14 @@
 // src/cli.rs
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum CompletionShell {
+    Bash,
+    Zsh,
+    Fish,
+}
 
 #[derive(Parser)]
 #[command(
@@ -47,6 +54,10 @@ pub struct Cli {
     /// Remove history entries and pins for directories that no longer exist
     #[arg(long)]
     pub clean: bool,
+
+    /// Print shell completions for jump and exit
+    #[arg(long, value_enum, value_name = "SHELL", hide = true)]
+    pub completions: Option<CompletionShell>,
 
     #[arg(long, num_args = 1..=2, value_names = ["NAME", "PATH"])]
     pub pin: Option<Vec<String>>,

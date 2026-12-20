@@ -9,13 +9,17 @@ mod store;
 mod ui;
 mod utils;
 
-use crate::cli::Cli;
+use crate::cli::{Cli, CompletionShell};
 use crate::search::SearchOptions;
 use crate::store::Store;
 use crate::ui::dashboard::run_list_dashboard;
 use crate::ui::tui::run_tui;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
+use clap_complete::{
+    generate,
+    shells::{Bash, Fish, Zsh},
+};
 use std::fs;
 use std::path::PathBuf;
 
@@ -41,6 +45,15 @@ fn emit_target(target: &PathBuf, output: &Option<PathBuf>) {
 
 fn main() {
     let cli = Cli::parse();
+    if let Some(shell) = cli.completions {
+        let mut cmd = Cli::command();
+        match shell {
+            CompletionShell::Bash => generate(Bash, &mut cmd, "jump", &mut std::io::stdout()),
+            CompletionShell::Zsh => generate(Zsh, &mut cmd, "jump", &mut std::io::stdout()),
+            CompletionShell::Fish => generate(Fish, &mut cmd, "jump", &mut std::io::stdout()),
+        }
+        return;
+    }
     let mut store = Store::load();
 
     // --list
