@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::app::{App, SearchResults};
-use crate::search::search;
+use crate::search::{merge_local_first, search};
 use crate::store::{Store, VisitStats};
 use crate::ui::components::draw_jump_flash;
 use crate::ui::draw::draw;
@@ -57,8 +57,7 @@ fn spawn_search(
             return;
         }
         let lc = local.len();
-        let mut all = local;
-        all.extend(global);
+        let all = merge_local_first(local, global, &query, &frecency);
         *tx.lock().unwrap() = Some(SearchResults {
             query,
             matches: all,

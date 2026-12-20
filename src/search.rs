@@ -95,30 +95,6 @@ pub fn search(
         vec![]
     };
 
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-
-    let frecency_score = |path: &str| -> f64 {
-        match frecency.get(path) {
-            None => 0.0,
-            Some(s) => {
-                let age_days = (now.saturating_sub(s.last)) as f64 / 86400.0;
-                let decay = if age_days < 1.0 {
-                    4.0
-                } else if age_days < 7.0 {
-                    2.0
-                } else if age_days < 30.0 {
-                    0.5
-                } else {
-                    0.25
-                };
-                s.visits as f64 * decay
-            }
-        }
-    };
-
     let mut matches: Vec<PathBuf> = WalkDir::new(root)
         .max_depth(max_depth)
         .follow_links(false)
@@ -160,16 +136,61 @@ pub fn search(
         .filter(|p| p != root)
         .collect();
 
+    sort_matches(&mut matches, &name_query_lower, frecency);
+    matches
+}
+
+fn sort_matches(matches: &mut Vec<PathBuf>, name_query: &str, frecency: &HashMap<String, VisitStats>) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     matches.sort_by(|a, b| {
-        let ra = match_rank(a, &name_query_lower);
-        let rb = match_rank(b, &name_query_lower);
+        let ra = match_rank(a, name_query);
+        let rb = match_rank(b, name_query);
         if ra != rb {
             return ra.cmp(&rb);
         }
-        let fa = frecency_score(&a.to_string_lossy());
-        let fb = frecency_score(&b.to_string_lossy());
-        fb.partial_cmp(&fa).unwrap_or(std::cmp::Ordering::Equal)
+        let fa = crate::store::frecency_score_for(frecency, &a.to_string_lossy(), now);
+        let fb = crate::store::frecency_score_for(frecency, &b.to_string_lossy(), now);
+        fb.partial_cmp(&fa)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.cmp(b))
     });
+}
 
-    matches
+/// Combine local and global results with local-first ranking as an explicit invariant.
+pub fn merge_local_first(
+    local: Vec<PathBuf>,
+    global: Vec<PathBuf>,
+    query: &str,
+    frecency: &HashMap<String, VisitStats>,
+) -> Vec<PathBuf> {
+    use std::collections::HashSet;
+    let parts = parse_query(query);
+    let name_query = parts.name_query;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut merged: Vec<(bool, PathBuf)> = Vec::new();
+    for (is_global, list) in [(false, local), (true, global)] {
+        for path in list {
+            if seen.insert(path.clone()) {
+                merged.push((is_global, path));
+            }
+        }
+    }
+    merged.sort_by(|(ga, a), (gb, b)| {
+        ga.cmp(gb)
+            .then_with(|| match_rank(a, &name_query).cmp(&match_rank(b, &name_query)))
+            .then_with(|| {
+                let fa = crate::store::frecency_score_for(frecency, &a.to_string_lossy(), now);
+                let fb = crate::store::frecency_score_for(frecency, &b.to_string_lossy(), now);
+                fb.partial_cmp(&fa).unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| a.cmp(b))
+    });
+    merged.into_iter().map(|(_, p)| p).collect()
 }
