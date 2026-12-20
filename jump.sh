@@ -11,7 +11,7 @@ _jump_cd() {
     local exit_code=$?
     if [ $exit_code -ne 0 ]; then
         rm -f "$tmp"
-        return 1
+        return $exit_code
     fi
     if [ -s "$tmp" ]; then
         local target

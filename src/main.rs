@@ -19,6 +19,9 @@ use clap::Parser;
 use std::fs;
 use std::path::PathBuf;
 
+const EXIT_ERROR: i32 = 1;
+const EXIT_CANCELLED: i32 = 130;
+
 fn emit_target(target: &PathBuf, output: &Option<PathBuf>) {
     let target_str = target.to_string_lossy().to_string();
     let cwd = std::env::current_dir()
@@ -45,7 +48,10 @@ fn main() {
         match run_list_dashboard(&mut store) {
             Ok(Some(target)) => emit_target(&target, &cli.output),
             Ok(None) => {}
-            Err(e) => eprintln!("TUI error: {}", e),
+            Err(e) => {
+                eprintln!("TUI error: {}", e);
+                std::process::exit(EXIT_ERROR);
+            }
         }
         return;
     }
@@ -86,13 +92,13 @@ fn main() {
         match &store.prev {
             None => {
                 eprintln!("✗ no previous directory");
-                std::process::exit(1);
+                std::process::exit(EXIT_ERROR);
             }
             Some(prev) => {
                 let target = PathBuf::from(prev);
                 if !target.exists() {
                     eprintln!("✗ previous dir gone: {}", prev);
-                    std::process::exit(1);
+                    std::process::exit(EXIT_ERROR);
                 }
                 emit_target(&target, &cli.output);
                 return;
@@ -137,7 +143,7 @@ fn main() {
                 emit_target(&target, &cli.output);
             } else {
                 eprintln!("✗ not a directory: {}", target.display());
-                std::process::exit(1);
+                std::process::exit(EXIT_ERROR);
             }
             return;
         }
@@ -148,7 +154,7 @@ fn main() {
     let roots: Vec<PathBuf> = if let Some(ref r) = cli.root {
         if !r.exists() {
             eprintln!("error: root does not exist: {}", r.display());
-            std::process::exit(1);
+            std::process::exit(EXIT_ERROR);
         }
         vec![r.clone()]
     } else if !file_cfg.roots.is_empty() {
@@ -164,7 +170,7 @@ fn main() {
         }
         if valid.is_empty() {
             eprintln!("error: no valid search roots configured");
-            std::process::exit(1);
+            std::process::exit(EXIT_ERROR);
         }
         valid
     } else {
@@ -200,11 +206,11 @@ fn main() {
         Ok(Some(p)) => p,
         Ok(None) => {
             eprintln!("cancelled.");
-            std::process::exit(0);
+            std::process::exit(EXIT_CANCELLED);
         }
         Err(e) => {
             eprintln!("error: {}", e);
-            std::process::exit(1);
+            std::process::exit(EXIT_ERROR);
         }
     };
 
