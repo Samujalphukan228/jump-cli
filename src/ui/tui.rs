@@ -1,6 +1,8 @@
 // src/ui/tui.rs
 
-use crossterm::event::{self, Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    self, Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,7 +17,7 @@ use crate::ui::components::draw_jump_flash;
 use crate::ui::draw::draw;
 use crate::ui::helpers::{tui_init, tui_restore};
 
-fn spawn_search(
+struct SearchJob {
     query: String,
     roots: Vec<PathBuf>,
     cwd: PathBuf,
@@ -25,7 +27,20 @@ fn spawn_search(
     tx: Arc<Mutex<Option<SearchResults>>>,
     gen: u64,
     gc: Arc<AtomicU64>,
-) {
+}
+
+fn spawn_search(job: SearchJob) {
+    let SearchJob {
+        query,
+        roots,
+        cwd,
+        local_opts,
+        global_opts,
+        frecency,
+        tx,
+        gen,
+        gc,
+    } = job;
     thread::spawn(move || {
         let cancelled = || gc.load(Ordering::Relaxed) != gen;
         let cwd_is_root = roots.iter().any(|r| r == &cwd);
@@ -121,7 +136,11 @@ fn toggle_pin(app: &mut App) -> String {
     let existing = app.pins.iter().find_map(|(name, path)| {
         let p = PathBuf::from(path);
         let same = p == target || p.canonicalize().ok() == Some(target.clone());
-        if same { Some(name.clone()) } else { None }
+        if same {
+            Some(name.clone())
+        } else {
+            None
+        }
     });
     if let Some(name) = existing {
         Store::update(|disk| {
@@ -154,11 +173,9 @@ fn resolve_selection(app: &App) -> Option<PathBuf> {
             .map(|(_, path)| PathBuf::from(path.as_str()))
             .filter(|p| p.exists());
     }
-    let pin_view = !app.input.is_empty()
-        && app.results.matches.is_empty()
-        && !app.matching_pins().is_empty();
-    let pin_only =
-        app.input.is_empty() && !app.pins.is_empty() && app.results.matches.is_empty();
+    let pin_view =
+        !app.input.is_empty() && app.results.matches.is_empty() && !app.matching_pins().is_empty();
+    let pin_only = app.input.is_empty() && !app.pins.is_empty() && app.results.matches.is_empty();
     if pin_view || pin_only {
         let pins = app.matching_pins();
         pins.get(app.selected)
@@ -178,12 +195,8 @@ pub fn run_tui(
     store: &Store,
 ) -> std::io::Result<Option<PathBuf>> {
     let mut terminal = tui_init()?;
-    let cwd = std::env::current_dir().unwrap_or_else(|_| {
-        roots
-            .first()
-            .cloned()
-            .unwrap_or_else(|| PathBuf::from("."))
-    });
+    let cwd = std::env::current_dir()
+        .unwrap_or_else(|_| roots.first().cloned().unwrap_or_else(|| PathBuf::from(".")));
     let mut app = App::new(
         initial_query.as_deref().unwrap_or(""),
         store.pins.clone(),
@@ -201,17 +214,17 @@ pub fn run_tui(
         if !app.local_enabled {
             spawn_local.max_depth = 0;
         }
-        spawn_search(
-            app.input.clone(),
-            roots.clone(),
-            cwd.clone(),
-            spawn_local,
-            global_opts.clone(),
-            store.frecency.clone(),
-            Arc::clone(&slot),
-            g,
-            Arc::clone(&gc),
-        );
+        spawn_search(SearchJob {
+            query: app.input.clone(),
+            roots: roots.clone(),
+            cwd: cwd.clone(),
+            local_opts: spawn_local,
+            global_opts: global_opts.clone(),
+            frecency: store.frecency.clone(),
+            tx: Arc::clone(&slot),
+            gen: g,
+            gc: Arc::clone(&gc),
+        });
     }
 
     let mut last_key = Instant::now();
@@ -246,17 +259,17 @@ pub fn run_tui(
                 if !app.local_enabled {
                     spawn_local.max_depth = 0;
                 }
-                spawn_search(
-                    app.input.clone(),
-                    roots.clone(),
-                    cwd.clone(),
-                    spawn_local,
-                    global_opts.clone(),
-                    store.frecency.clone(),
-                    Arc::clone(&slot),
-                    g,
-                    Arc::clone(&gc),
-                );
+                spawn_search(SearchJob {
+                    query: app.input.clone(),
+                    roots: roots.clone(),
+                    cwd: cwd.clone(),
+                    local_opts: spawn_local,
+                    global_opts: global_opts.clone(),
+                    frecency: store.frecency.clone(),
+                    tx: Arc::clone(&slot),
+                    gen: g,
+                    gc: Arc::clone(&gc),
+                });
             }
         }
 
@@ -272,119 +285,119 @@ pub fn run_tui(
                 Event::Key(key) => {
                     app.status = None;
                     match key.code {
-                    KeyCode::Esc => break None,
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        break None
-                    }
-
-                    KeyCode::Enter => {
-                        if let Some(t) = resolve_selection(&app) {
-                            terminal.draw(|f| draw_jump_flash(f, &t))?;
-                            std::thread::sleep(Duration::from_millis(150));
-                            break Some(t);
+                        KeyCode::Esc => break None,
+                        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            break None
                         }
-                    }
 
-                    KeyCode::Up => app.move_up(),
-                    KeyCode::Down => app.move_down(),
-                    KeyCode::PageUp => app.page_up(10),
-                    KeyCode::PageDown => app.page_down(10),
-                    KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.move_up()
-                    }
-                    KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.move_down()
-                    }
-                    KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.move_down()
-                    }
-                    KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.move_up()
-                    }
+                        KeyCode::Enter => {
+                            if let Some(t) = resolve_selection(&app) {
+                                terminal.draw(|f| draw_jump_flash(f, &t))?;
+                                std::thread::sleep(Duration::from_millis(150));
+                                break Some(t);
+                            }
+                        }
 
-                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.clear_input();
-                        pending = true;
-                        last_key = Instant::now();
-                    }
-                    KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.delete_word();
-                        pending = true;
-                        last_key = Instant::now();
-                    }
-                    KeyCode::Backspace => {
-                        app.backspace();
-                        pending = true;
-                        last_key = Instant::now();
-                    }
-                    KeyCode::Delete if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.delete_word_forward();
-                        pending = true;
-                        last_key = Instant::now();
-                    }
-                    KeyCode::Delete => {
-                        app.delete_char();
-                        pending = true;
-                        last_key = Instant::now();
-                    }
-                    KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::ALT) => {
-                        app.delete_word_forward();
-                        pending = true;
-                        last_key = Instant::now();
-                    }
-                    KeyCode::Left if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.cursor_word_left()
-                    }
-                    KeyCode::Right if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.cursor_word_right()
-                    }
-                    KeyCode::Tab => {
-                        if app.complete_selected() {
+                        KeyCode::Up => app.move_up(),
+                        KeyCode::Down => app.move_down(),
+                        KeyCode::PageUp => app.page_up(10),
+                        KeyCode::PageDown => app.page_down(10),
+                        KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.move_up()
+                        }
+                        KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.move_down()
+                        }
+                        KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.move_down()
+                        }
+                        KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.move_up()
+                        }
+
+                        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.clear_input();
                             pending = true;
                             last_key = Instant::now();
                         }
-                    }
-                    KeyCode::Left => app.cursor_left(),
-                    KeyCode::Right => app.cursor_right(),
-                    KeyCode::Home => app.cursor = 0,
-                    KeyCode::End => app.cursor = app.input.len(),
-                    KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.cursor = 0
-                    }
-                    KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.cursor = app.input.len()
-                    }
-
-                    KeyCode::Char(c)
-                        if key.modifiers == KeyModifiers::NONE
-                            || key.modifiers == KeyModifiers::SHIFT =>
-                    {
-                        app.insert_char(c);
-                        pending = true;
-                        last_key = Instant::now();
-                    }
-                    KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        let msg = toggle_pin(&mut app);
-                        app.status = Some(msg);
-                    }
-                    KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.local_enabled = !app.local_enabled;
-                        app.selected = 0;
-                        app.scroll_offset = 0;
-                        app.status = Some(
-                            if app.local_enabled {
-                                "scope: local + global"
-                            } else {
-                                "scope: global only"
+                        KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.delete_word();
+                            pending = true;
+                            last_key = Instant::now();
+                        }
+                        KeyCode::Backspace => {
+                            app.backspace();
+                            pending = true;
+                            last_key = Instant::now();
+                        }
+                        KeyCode::Delete if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.delete_word_forward();
+                            pending = true;
+                            last_key = Instant::now();
+                        }
+                        KeyCode::Delete => {
+                            app.delete_char();
+                            pending = true;
+                            last_key = Instant::now();
+                        }
+                        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::ALT) => {
+                            app.delete_word_forward();
+                            pending = true;
+                            last_key = Instant::now();
+                        }
+                        KeyCode::Left if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.cursor_word_left()
+                        }
+                        KeyCode::Right if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.cursor_word_right()
+                        }
+                        KeyCode::Tab => {
+                            if app.complete_selected() {
+                                pending = true;
+                                last_key = Instant::now();
                             }
-                            .to_string(),
-                        );
-                        pending = true;
-                        last_key = Instant::now();
+                        }
+                        KeyCode::Left => app.cursor_left(),
+                        KeyCode::Right => app.cursor_right(),
+                        KeyCode::Home => app.cursor = 0,
+                        KeyCode::End => app.cursor = app.input.len(),
+                        KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.cursor = 0
+                        }
+                        KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.cursor = app.input.len()
+                        }
+
+                        KeyCode::Char(c)
+                            if key.modifiers == KeyModifiers::NONE
+                                || key.modifiers == KeyModifiers::SHIFT =>
+                        {
+                            app.insert_char(c);
+                            pending = true;
+                            last_key = Instant::now();
+                        }
+                        KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            let msg = toggle_pin(&mut app);
+                            app.status = Some(msg);
+                        }
+                        KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.local_enabled = !app.local_enabled;
+                            app.selected = 0;
+                            app.scroll_offset = 0;
+                            app.status = Some(
+                                if app.local_enabled {
+                                    "scope: local + global"
+                                } else {
+                                    "scope: global only"
+                                }
+                                .to_string(),
+                            );
+                            pending = true;
+                            last_key = Instant::now();
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
-                },
                 _ => {}
             }
         }
@@ -403,11 +416,10 @@ fn handle_mouse(
         MouseEventKind::ScrollUp => app.move_up(),
         MouseEventKind::ScrollDown => app.move_down(),
         MouseEventKind::Down(MouseButton::Left) => {
-            if let Some(pos) = app.layout.cursor_at_search_click(
-                mouse.column,
-                mouse.row,
-                app.input.len(),
-            ) {
+            if let Some(pos) =
+                app.layout
+                    .cursor_at_search_click(mouse.column, mouse.row, app.input.len())
+            {
                 app.cursor = pos;
                 return None;
             }

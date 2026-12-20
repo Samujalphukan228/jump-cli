@@ -41,8 +41,6 @@ pub fn should_skip_dir(name: &str, include_hidden: bool, skip_patterns: &[String
             false
         } else if pattern.contains('*') || pattern.contains('?') {
             glob_match(pattern, &name_lower)
-        } else if pattern.starts_with('.') {
-            name_lower == pattern.to_lowercase()
         } else {
             name_lower == pattern.to_lowercase()
         }
@@ -50,14 +48,13 @@ pub fn should_skip_dir(name: &str, include_hidden: bool, skip_patterns: &[String
 }
 
 pub fn is_build_artifact(path: &Path, name: &str) -> bool {
-    if name == "target" {
-        if path.join("CACHEDIR.TAG").exists()
+    if name == "target"
+        && (path.join("CACHEDIR.TAG").exists()
             || path.join(".rustc_info.json").exists()
             || path.join("release").exists()
-            || path.join("debug").exists()
-        {
-            return true;
-        }
+            || path.join("debug").exists())
+    {
+        return true;
     }
     if name == "node_modules" {
         return true;
@@ -113,15 +110,15 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "jump-filter-test-{}-{}",
-            std::process::id(),
-            nanos
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("jump-filter-test-{}-{}", std::process::id(), nanos));
         let rust_target = dir.join("target");
         fs::create_dir_all(rust_target.join("debug")).unwrap();
         assert!(is_build_artifact(&rust_target, "target"));
-        assert!(is_build_artifact(Path::new("/any/node_modules"), "node_modules"));
+        assert!(is_build_artifact(
+            Path::new("/any/node_modules"),
+            "node_modules"
+        ));
 
         let py_venv = dir.join("venv");
         fs::create_dir_all(&py_venv).unwrap();

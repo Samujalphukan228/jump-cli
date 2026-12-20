@@ -53,14 +53,8 @@ impl VisitStats {
 }
 
 /// Compute frecency for a path from a stats map at a given timestamp.
-pub fn frecency_score_for(
-    map: &HashMap<String, VisitStats>,
-    path: &str,
-    now: u64,
-) -> f64 {
-    map.get(path)
-        .map(|s| s.frecency_score(now))
-        .unwrap_or(0.0)
+pub fn frecency_score_for(map: &HashMap<String, VisitStats>, path: &str, now: u64) -> f64 {
+    map.get(path).map(|s| s.frecency_score(now)).unwrap_or(0.0)
 }
 
 pub struct StoreLock {
@@ -71,7 +65,9 @@ impl StoreLock {
     fn lock_path(path: &Path) -> PathBuf {
         path.with_file_name(format!(
             "{}.lock",
-            path.file_name().and_then(|n| n.to_str()).unwrap_or("data.json")
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("data.json")
         ))
     }
 
@@ -183,7 +179,10 @@ impl Store {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("data.json");
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("data.json");
         let backup = path.with_file_name(format!("{}.corrupt.{}", name, ts));
         fs::copy(path, &backup).ok().map(|_| backup)
     }
@@ -202,15 +201,16 @@ impl Store {
     }
 
     fn write_atomic(&self, path: &Path) -> std::io::Result<()> {
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
         let tmp = path.with_file_name(format!(
             ".{}.tmp.{}.{}",
-            path.file_name().and_then(|n| n.to_str()).unwrap_or("data.json"),
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("data.json"),
             std::process::id(),
             nanos
         ));
@@ -258,7 +258,10 @@ impl Store {
         {
             self.prev = None;
         }
-        (before_history - self.frecency.len(), before_pins - self.pins.len())
+        (
+            before_history - self.frecency.len(),
+            before_pins - self.pins.len(),
+        )
     }
 
     pub fn record_visit(&mut self, path: &str) {
@@ -321,14 +324,19 @@ mod tests {
         let dir = temp_dir("roundtrip");
         let path = dir.join("nested").join("data.json");
         let mut store = Store::default();
-        store.pins.insert("work".into(), dir.to_string_lossy().into_owned());
+        store
+            .pins
+            .insert("work".into(), dir.to_string_lossy().into_owned());
         store.prev = Some("/tmp".into());
         store.record_visit("/tmp");
         store.save_to(&path).unwrap();
 
         let loaded = Store::load_from(&path);
         assert_eq!(loaded.schema_version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(loaded.pins.get("work").map(String::as_str), Some(dir.to_string_lossy().as_ref()));
+        assert_eq!(
+            loaded.pins.get("work").map(String::as_str),
+            Some(dir.to_string_lossy().as_ref())
+        );
         assert_eq!(loaded.prev.as_deref(), Some("/tmp"));
         assert_eq!(loaded.frecency.get("/tmp").unwrap().visits, 1);
         let _ = fs::remove_dir_all(dir);
@@ -385,7 +393,11 @@ mod tests {
         let backups: Vec<_> = fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().starts_with("data.json.corrupt."))
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("data.json.corrupt.")
+            })
             .collect();
         assert_eq!(backups.len(), 1);
         let _ = fs::remove_dir_all(dir);
@@ -397,10 +409,21 @@ mod tests {
         let existing = dir.join("exists");
         fs::create_dir_all(&existing).unwrap();
         let mut store = Store::default();
-        store.frecency.insert(existing.to_string_lossy().into_owned(), VisitStats::default());
-        store.frecency.insert(dir.join("gone").to_string_lossy().into_owned(), VisitStats::default());
-        store.pins.insert("ok".into(), existing.to_string_lossy().into_owned());
-        store.pins.insert("bad".into(), dir.join("gone").to_string_lossy().into_owned());
+        store.frecency.insert(
+            existing.to_string_lossy().into_owned(),
+            VisitStats::default(),
+        );
+        store.frecency.insert(
+            dir.join("gone").to_string_lossy().into_owned(),
+            VisitStats::default(),
+        );
+        store
+            .pins
+            .insert("ok".into(), existing.to_string_lossy().into_owned());
+        store.pins.insert(
+            "bad".into(),
+            dir.join("gone").to_string_lossy().into_owned(),
+        );
         store.prev = Some(dir.join("gone").to_string_lossy().into_owned());
         let (h, p) = store.prune();
         assert_eq!((h, p), (1, 1));
@@ -413,13 +436,25 @@ mod tests {
     #[test]
     fn frecency_decay_and_scoring() {
         let now = 100 * 86400;
-        let fresh = VisitStats { visits: 2, last: now - 3600 };
+        let fresh = VisitStats {
+            visits: 2,
+            last: now - 3600,
+        };
         assert_eq!(fresh.frecency_score(now), 8.0);
-        let week = VisitStats { visits: 2, last: now - 3 * 86400 };
+        let week = VisitStats {
+            visits: 2,
+            last: now - 3 * 86400,
+        };
         assert_eq!(week.frecency_score(now), 4.0);
-        let month = VisitStats { visits: 4, last: now - 10 * 86400 };
+        let month = VisitStats {
+            visits: 4,
+            last: now - 10 * 86400,
+        };
         assert_eq!(month.frecency_score(now), 2.0);
-        let old = VisitStats { visits: 8, last: now - 60 * 86400 };
+        let old = VisitStats {
+            visits: 8,
+            last: now - 60 * 86400,
+        };
         assert_eq!(old.frecency_score(now), 2.0);
         let mut map = HashMap::new();
         map.insert("/a".to_string(), fresh);
@@ -445,7 +480,11 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.contains(".tmp.") || n.ends_with(".lock"))
             .collect();
-        assert!(leftovers.is_empty(), "leftover temp/lock files: {:?}", leftovers);
+        assert!(
+            leftovers.is_empty(),
+            "leftover temp/lock files: {:?}",
+            leftovers
+        );
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -126,10 +126,7 @@ mod tests {
         let one = Cli::try_parse_from(["jump", "--pin", "work"]).unwrap();
         assert_eq!(one.pin, Some(vec!["work".to_string()]));
         let two = Cli::try_parse_from(["jump", "--pin", "work", "/tmp"]).unwrap();
-        assert_eq!(
-            two.pin,
-            Some(vec!["work".to_string(), "/tmp".to_string()])
-        );
+        assert_eq!(two.pin, Some(vec!["work".to_string(), "/tmp".to_string()]));
         let unpin = Cli::try_parse_from(["jump", "--unpin", "work"]).unwrap();
         assert_eq!(unpin.unpin.as_deref(), Some("work"));
         let rename = Cli::try_parse_from(["jump", "--rename-pin", "old", "new"]).unwrap();

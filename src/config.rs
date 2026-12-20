@@ -26,17 +26,61 @@ pub const RAIL: Color = Color::Rgb(250, 250, 250);
 pub const ACCENT_SOFT: Color = Color::Rgb(224, 224, 224);
 
 pub const SKIP_DIRS: &[&str] = &[
-    "node_modules", ".next", "dist", "build", "__pycache__",
-    ".pytest_cache", ".mypy_cache", ".ruff_cache", "venv", ".venv",
-    "env", ".tox", ".eggs", "*.egg-info", "target", "debug",
-    ".gradle", ".m2", ".idea", ".vscode", ".vs", ".git", ".svn",
-    ".hg", ".Trash", ".Trash-1000", "$RECYCLE.BIN",
-    "System Volume Information", ".npm", ".yarn", ".pnpm-store",
-    ".cache", ".local", ".cargo", ".rustup", "coverage", ".coverage",
-    "htmlcov", ".nyc_output", ".parcel-cache", ".turbo", ".angular",
-    ".sass-cache", "bower_components", "vendor", ".bundle",
-    ".terraform", ".serverless", "__MACOSX", ".debug", ".profile",
-    ".docker", ".kube", "snap", ".snap",
+    "node_modules",
+    ".next",
+    "dist",
+    "build",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "venv",
+    ".venv",
+    "env",
+    ".tox",
+    ".eggs",
+    "*.egg-info",
+    "target",
+    "debug",
+    ".gradle",
+    ".m2",
+    ".idea",
+    ".vscode",
+    ".vs",
+    ".git",
+    ".svn",
+    ".hg",
+    ".Trash",
+    ".Trash-1000",
+    "$RECYCLE.BIN",
+    "System Volume Information",
+    ".npm",
+    ".yarn",
+    ".pnpm-store",
+    ".cache",
+    ".local",
+    ".cargo",
+    ".rustup",
+    "coverage",
+    ".coverage",
+    "htmlcov",
+    ".nyc_output",
+    ".parcel-cache",
+    ".turbo",
+    ".angular",
+    ".sass-cache",
+    "bower_components",
+    "vendor",
+    ".bundle",
+    ".terraform",
+    ".serverless",
+    "__MACOSX",
+    ".debug",
+    ".profile",
+    ".docker",
+    ".kube",
+    "snap",
+    ".snap",
 ];
 
 /// User configuration loaded from `~/.config/jump/config.toml`.
@@ -107,8 +151,10 @@ mod tests {
 
     #[test]
     fn effective_skips_include_defaults_and_user_entries() {
-        let mut cfg = FileConfig::default();
-        cfg.skip_dirs = vec!["  custom  ".into(), "node_modules".into(), "".into()];
+        let cfg = FileConfig {
+            skip_dirs: vec!["  custom  ".into(), "node_modules".into(), "".into()],
+            ..Default::default()
+        };
         let list = effective_skip_dirs(&cfg);
         assert!(list.iter().any(|s| s == "node_modules"));
         assert!(list.iter().any(|s| s == "custom"));
@@ -137,7 +183,10 @@ respect_gitignore = true
 hidden = true
 "#;
         let cfg: FileConfig = toml::from_str(raw).unwrap();
-        assert_eq!(cfg.roots, vec![PathBuf::from("/tmp"), PathBuf::from("/var")]);
+        assert_eq!(
+            cfg.roots,
+            vec![PathBuf::from("/tmp"), PathBuf::from("/var")]
+        );
         assert_eq!(cfg.skip_dirs, vec!["vendor".to_string()]);
         assert!(cfg.no_default_skips);
         assert_eq!(cfg.local_depth, Some(2));

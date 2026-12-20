@@ -2,7 +2,7 @@
 
 use crate::config::*;
 use ratatui::style::Color;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub fn expand_tilde(input: &str) -> PathBuf {
     if input == "~" {
@@ -31,7 +31,7 @@ pub fn resolve_path_query(query: &str) -> Option<PathBuf> {
     candidate.canonicalize().ok().filter(|p| p.exists())
 }
 
-pub fn shorten_path(path: &PathBuf) -> String {
+pub fn shorten_path(path: &Path) -> String {
     if let Some(home) = dirs::home_dir() {
         if let Ok(rel) = path.strip_prefix(&home) {
             return format!("~/{}", rel.display());
@@ -80,7 +80,10 @@ mod tests {
             assert_eq!(expand_tilde("~"), home);
             assert_eq!(expand_tilde("~/code"), home.join("code"));
         }
-        assert_eq!(expand_tilde("/absolute/path"), PathBuf::from("/absolute/path"));
+        assert_eq!(
+            expand_tilde("/absolute/path"),
+            PathBuf::from("/absolute/path")
+        );
     }
 
     #[test]
@@ -89,11 +92,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "jump-utils-test-{}-{}",
-            std::process::id(),
-            nanos
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("jump-utils-test-{}-{}", std::process::id(), nanos));
         fs::create_dir_all(&dir).unwrap();
         let canonical = dir.canonicalize().unwrap();
         assert_eq!(

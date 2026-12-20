@@ -65,13 +65,21 @@ impl App {
 
     pub fn move_up(&mut self) {
         let n = self.visible_count();
-        if n == 0 { return; }
-        if self.selected == 0 { self.selected = n - 1; } else { self.selected -= 1; }
+        if n == 0 {
+            return;
+        }
+        if self.selected == 0 {
+            self.selected = n - 1;
+        } else {
+            self.selected -= 1;
+        }
     }
 
     pub fn move_down(&mut self) {
         let n = self.visible_count();
-        if n == 0 { return; }
+        if n == 0 {
+            return;
+        }
         self.selected = (self.selected + 1) % n;
     }
 
@@ -81,13 +89,19 @@ impl App {
 
     pub fn page_down(&mut self, size: usize) {
         let n = self.visible_count();
-        if n == 0 { return; }
+        if n == 0 {
+            return;
+        }
         self.selected = (self.selected + size).min(n - 1);
     }
 
     pub fn selected_path(&self) -> Option<&PathBuf> {
         let m = &self.results.matches;
-        if m.is_empty() { None } else { Some(&m[self.selected.min(m.len() - 1)]) }
+        if m.is_empty() {
+            None
+        } else {
+            Some(&m[self.selected.min(m.len() - 1)])
+        }
     }
 
     /// Return the pin-name filter when the input is in `@name` pin mode.
@@ -145,9 +159,14 @@ impl App {
     }
 
     pub fn adjust_scroll(&mut self, h: usize) {
-        if h == 0 { return; }
-        if self.selected < self.scroll_offset { self.scroll_offset = self.selected; }
-        else if self.selected >= self.scroll_offset + h { self.scroll_offset = self.selected - h + 1; }
+        if h == 0 {
+            return;
+        }
+        if self.selected < self.scroll_offset {
+            self.scroll_offset = self.selected;
+        } else if self.selected >= self.scroll_offset + h {
+            self.scroll_offset = self.selected - h + 1;
+        }
     }
 
     pub fn clear_input(&mut self) {
@@ -162,7 +181,9 @@ impl App {
             let last = self.input[..self.cursor].chars().last().unwrap_or(' ');
             self.cursor -= last.len_utf8();
             self.input.remove(self.cursor);
-            if matches!(last, ' ' | '/' | '-' | '_') { break; }
+            if matches!(last, ' ' | '/' | '-' | '_') {
+                break;
+            }
         }
         self.selected = 0;
         self.scroll_offset = 0;

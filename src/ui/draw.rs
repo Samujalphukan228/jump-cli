@@ -43,9 +43,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let has_pins = !pins.is_empty();
     let has_matches = !app.results.matches.is_empty();
 
-    if app.is_pin_mode() {
-        app.layout.list = draw_pins_full(f, app, chunks[4], &pins);
-    } else if !has_matches && has_pins {
+    if app.is_pin_mode() || (!has_matches && has_pins) {
         app.layout.list = draw_pins_full(f, app, chunks[4], &pins);
     } else if has_pins && has_matches {
         let split = Layout::default()

@@ -33,8 +33,8 @@ struct DashboardState {
 fn history_entries(store: &Store) -> Vec<(&String, f64)> {
     let mut entries: Vec<(&String, f64)> = store
         .frecency
-        .iter()
-        .map(|(k, _)| (k, store.frecency_score(k)))
+        .keys()
+        .map(|k| (k, store.frecency_score(k)))
         .filter(|(_, s)| *s > 0.0)
         .collect();
     entries.sort_by(|a, b| {
@@ -217,7 +217,11 @@ pub fn run_list_dashboard(store: &mut Store) -> std::io::Result<Option<PathBuf>>
                             state.status = Some(format!(
                                 "{} no longer exists{}",
                                 path.display(),
-                                if is_pin { " — pin kept, press d to remove" } else { " — press d to remove" }
+                                if is_pin {
+                                    " — pin kept, press d to remove"
+                                } else {
+                                    " — press d to remove"
+                                }
                             ));
                         }
                     }
@@ -301,12 +305,30 @@ fn draw_list(f: &mut Frame, store: &Store, state: &mut DashboardState) {
         f,
         chunks[4],
         &[
-            Hint { key: "↑↓", label: "move" },
-            Hint { key: "tab", label: "pane" },
-            Hint { key: "⏎", label: "jump" },
-            Hint { key: "d", label: "delete" },
-            Hint { key: "u", label: "unpin" },
-            Hint { key: "esc", label: "close" },
+            Hint {
+                key: "↑↓",
+                label: "move",
+            },
+            Hint {
+                key: "tab",
+                label: "pane",
+            },
+            Hint {
+                key: "⏎",
+                label: "jump",
+            },
+            Hint {
+                key: "d",
+                label: "delete",
+            },
+            Hint {
+                key: "u",
+                label: "unpin",
+            },
+            Hint {
+                key: "esc",
+                label: "close",
+            },
         ],
         Some(&trail),
     );
@@ -364,7 +386,11 @@ fn draw_history_panel(
         .map(|(i, (path, score))| {
             let is_sel = i == sel;
             let bg = if is_sel {
-                if focused { BG_SELECTED } else { BG_SURFACE }
+                if focused {
+                    BG_SELECTED
+                } else {
+                    BG_SURFACE
+                }
             } else {
                 BG_CARD
             };
@@ -394,7 +420,10 @@ fn draw_history_panel(
                     format!("{:>5.0} ", score),
                     Style::default().fg(ACCENT_SOFT).bg(bg),
                 ),
-                Span::styled(format!("{:>3}v ", visits), Style::default().fg(MUTED).bg(bg)),
+                Span::styled(
+                    format!("{:>3}v ", visits),
+                    Style::default().fg(MUTED).bg(bg),
+                ),
                 Span::styled(
                     format!("{:>4} ", format_time(last)),
                     Style::default().fg(MUTED).bg(bg),
@@ -415,7 +444,10 @@ fn draw_history_panel(
             if missing {
                 spans.push(Span::styled(
                     "  missing",
-                    Style::default().fg(GHOST).bg(bg).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(GHOST)
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
                 ));
             }
             ListItem::new(Line::from(spans)).style(Style::default().bg(bg))
@@ -448,11 +480,7 @@ fn draw_pins_panel(
     } else {
         format!("{}", pins.len())
     };
-    let title = format!(
-        "PINS · {}{}",
-        range,
-        if focused { " · active" } else { "" }
-    );
+    let title = format!("PINS · {}{}", range, if focused { " · active" } else { "" });
     let inner = draw_card_frame(f, area, &title);
 
     if pins.is_empty() {
@@ -470,7 +498,11 @@ fn draw_pins_panel(
         .map(|(i, (name, path))| {
             let is_sel = i == sel;
             let bg = if is_sel {
-                if focused { BG_SELECTED } else { BG_SURFACE }
+                if focused {
+                    BG_SELECTED
+                } else {
+                    BG_SURFACE
+                }
             } else {
                 BG_CARD
             };

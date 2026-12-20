@@ -35,8 +35,7 @@ pub fn cursor_blink() -> bool {
         .unwrap_or_default()
         .subsec_millis()
         / 530)
-        % 2
-        == 0
+        .is_multiple_of(2)
 }
 
 pub fn progress_meter(value: f64, max: f64, width: usize) -> String {
@@ -49,16 +48,27 @@ pub fn progress_meter(value: f64, max: f64, width: usize) -> String {
     )
 }
 
-pub fn draw_brand_bar(f: &mut Frame, area: Rect, product: &str, context: &str, badge: Option<&str>) {
+pub fn draw_brand_bar(
+    f: &mut Frame,
+    area: Rect,
+    product: &str,
+    context: &str,
+    badge: Option<&str>,
+) {
     let mut spans = vec![
-        Span::styled(product, Style::default().fg(TEXT_BRIGHT).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            product,
+            Style::default()
+                .fg(TEXT_BRIGHT)
+                .add_modifier(Modifier::BOLD),
+        ),
         Span::styled("  ·  ", Style::default().fg(GHOST)),
         Span::styled(context, Style::default().fg(MUTED)),
     ];
     if let Some(b) = badge {
-        let pad = area.width.saturating_sub(
-            (product.len() + context.len() + b.len() + 7) as u16,
-        );
+        let pad = area
+            .width
+            .saturating_sub((product.len() + context.len() + b.len() + 7) as u16);
         if pad > 0 {
             spans.push(Span::raw(" ".repeat(pad as usize)));
         }
@@ -102,8 +112,7 @@ pub fn draw_command_field(
     input: &str,
     cursor: usize,
     placeholder: &str,
-    searching: bool,
-    tick: u64,
+    spinner_tick: Option<u64>,
 ) {
     draw_rounded_frame(f, area, BG_INSET);
 
@@ -114,7 +123,8 @@ pub fn draw_command_field(
 
     let blink = cursor_blink();
     let cursor_ch = if blink { "▍" } else { " " };
-    let status = if searching {
+    let searching = spinner_tick.is_some();
+    let status = if let Some(tick) = spinner_tick {
         spinner(tick)
     } else if input.is_empty() {
         "○"
@@ -138,7 +148,10 @@ pub fn draw_command_field(
     if input.is_empty() && !searching {
         spans.push(Span::styled(placeholder, Style::default().fg(MUTED)));
         if blink {
-            spans.push(Span::styled(cursor_ch, Style::default().fg(TEXT).bg(BG_SELECTED)));
+            spans.push(Span::styled(
+                cursor_ch,
+                Style::default().fg(TEXT).bg(BG_SELECTED),
+            ));
         }
     } else {
         spans.push(Span::styled(before, Style::default().fg(TEXT_BRIGHT)));
@@ -219,7 +232,9 @@ pub fn draw_hint_bar(f: &mut Frame, area: Rect, hints: &[Hint], trail: Option<&s
         }
         spans.push(Span::styled(
             h.key,
-            Style::default().fg(TEXT_BRIGHT).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(TEXT_BRIGHT)
+                .add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::styled(
             format!(" {}", h.label),
@@ -247,21 +262,13 @@ pub fn idx_span(i: usize, selected: bool) -> Span<'static> {
                 .add_modifier(Modifier::BOLD),
         )
     } else {
-        Span::styled(
-            format!("{:>02} ", i + 1),
-            Style::default().fg(GHOST),
-        )
+        Span::styled(format!("{:>02} ", i + 1), Style::default().fg(GHOST))
     }
 }
 
 pub fn rail_span(selected: bool) -> Span<'static> {
     if selected {
-        Span::styled(
-            "▎",
-            Style::default()
-                .fg(RAIL)
-                .add_modifier(Modifier::BOLD),
-        )
+        Span::styled("▎", Style::default().fg(RAIL).add_modifier(Modifier::BOLD))
     } else {
         Span::styled(" ", Style::default())
     }
@@ -336,7 +343,9 @@ pub fn draw_jump_success(f: &mut Frame, area: Rect, parent: &str, name: &str) {
                 Span::styled(parent, Style::default().fg(MUTED)),
                 Span::styled(
                     name,
-                    Style::default().fg(TEXT_BRIGHT).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(TEXT_BRIGHT)
+                        .add_modifier(Modifier::BOLD),
                 ),
             ]),
         ]),

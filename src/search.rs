@@ -5,10 +5,10 @@ use crate::store::VisitStats;
 
 use ignore::WalkBuilder;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub fn match_rank(path: &PathBuf, query: &str) -> u8 {
+pub fn match_rank(path: &Path, query: &str) -> u8 {
     rank_name(
         &path
             .file_name()
@@ -92,18 +92,28 @@ pub fn match_quality(name_lower: &str, query: &str) -> i64 {
         return 100_000;
     }
     if let Some(rest) = name_lower.strip_prefix(&q) {
-        let boundary = if rest.starts_with(['-', '_', '.', ' ', '/']) { 50 } else { 0 };
+        let boundary = if rest.starts_with(['-', '_', '.', ' ', '/']) {
+            50
+        } else {
+            0
+        };
         return 80_000 + q.chars().count() as i64 * 20 + boundary;
     }
     if let Some(pos) = name_lower.find(&q) {
-        let boundary = if pos == 0 || matches!(name_lower.as_bytes()[pos - 1], b'-' | b'_' | b'.' | b' ' | b'/') {
+        let boundary = if pos == 0
+            || matches!(
+                name_lower.as_bytes()[pos - 1],
+                b'-' | b'_' | b'.' | b' ' | b'/'
+            ) {
             40
         } else {
             0
         };
         return 50_000 - pos as i64 * 10 + boundary;
     }
-    fuzzy_score(name_lower, &q).map(|s| 10_000 + s).unwrap_or(i64::MIN)
+    fuzzy_score(name_lower, &q)
+        .map(|s| 10_000 + s)
+        .unwrap_or(i64::MIN)
 }
 
 pub fn matches_fuzzy(name_lower: &str, query: &str) -> bool {
@@ -122,10 +132,7 @@ pub struct QueryParts {
 /// Split a query into path segment filters and the final folder-name query.
 /// `"nexx src api"` -> path filters ["nexx", "src"], name query "api".
 pub fn parse_query(query: &str) -> QueryParts {
-    let tokens: Vec<String> = query
-        .split_whitespace()
-        .map(|t| t.to_lowercase())
-        .collect();
+    let tokens: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
     if tokens.is_empty() {
         return QueryParts::default();
     }
@@ -172,13 +179,15 @@ where
     search_inner(root, query, opts, frecency, cancel, Some(&mut on_progress))
 }
 
+type ProgressCallback<'a> = &'a mut dyn FnMut(&[PathBuf]);
+
 fn search_inner(
     root: &PathBuf,
     query: &str,
     opts: &SearchOptions,
     frecency: &HashMap<String, VisitStats>,
     cancel: Option<&dyn Fn() -> bool>,
-    mut progress: Option<&mut dyn FnMut(&[PathBuf])>,
+    mut progress: Option<ProgressCallback<'_>>,
 ) -> Vec<PathBuf> {
     let max_depth = opts.max_depth;
     let respect_gitignore = opts.respect_gitignore;
@@ -269,7 +278,7 @@ fn search_inner(
     matches
 }
 
-fn sort_matches(matches: &mut Vec<PathBuf>, name_query: &str, frecency: &HashMap<String, VisitStats>) {
+fn sort_matches(matches: &mut [PathBuf], name_query: &str, frecency: &HashMap<String, VisitStats>) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -543,14 +552,10 @@ mod tests {
         let cancelled = search_with_cancel(&root, "alpha", &opts(3), &frecency, Some(&|| true));
         assert!(cancelled.is_empty());
         let mut snapshots = 0usize;
-        let streamed = search_streaming(
-            &root,
-            "alpha",
-            &opts(3),
-            &frecency,
-            Some(&|| false),
-            |_| snapshots += 1,
-        );
+        let streamed =
+            search_streaming(&root, "alpha", &opts(3), &frecency, Some(&|| false), |_| {
+                snapshots += 1
+            });
         let plain = search_with_cancel(&root, "alpha", &opts(3), &frecency, None);
         assert_eq!(streamed, plain);
         assert_eq!(streamed.len(), 5);
@@ -584,7 +589,10 @@ mod tests {
         let mut frecency = HashMap::new();
         frecency.insert(
             "/x/bbb".to_string(),
-            VisitStats { visits: 10, last: now },
+            VisitStats {
+                visits: 10,
+                last: now,
+            },
         );
         let local = vec![PathBuf::from("/x/aaa"), PathBuf::from("/x/bbb")];
         let merged = merge_local_first(local, vec![], "zz", &frecency);

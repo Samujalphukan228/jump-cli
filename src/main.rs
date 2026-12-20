@@ -21,12 +21,12 @@ use clap_complete::{
     shells::{Bash, Fish, Zsh},
 };
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const EXIT_ERROR: i32 = 1;
 const EXIT_CANCELLED: i32 = 130;
 
-fn emit_target(target: &PathBuf, output: &Option<PathBuf>) {
+fn emit_target(target: &Path, output: &Option<PathBuf>) {
     let target_str = target.to_string_lossy().to_string();
     let cwd = std::env::current_dir()
         .ok()
@@ -299,14 +299,7 @@ fn main() {
         skip_dirs,
     };
 
-    let target = match run_tui(
-        cli.query,
-        roots,
-        local_opts,
-        global_opts,
-        !cli.all,
-        &store,
-    ) {
+    let target = match run_tui(cli.query, roots, local_opts, global_opts, !cli.all, &store) {
         Ok(Some(p)) => p,
         Ok(None) => {
             eprintln!("cancelled.");
