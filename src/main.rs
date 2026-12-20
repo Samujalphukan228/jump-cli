@@ -141,6 +141,46 @@ fn main() {
         return;
     }
 
+    // --rename-pin
+    if let Some(args) = cli.rename_pin {
+        let old = &args[0];
+        let new = &args[1];
+        if let Err(e) = validate_pin_name(old).and_then(|_| validate_pin_name(new)) {
+            eprintln!("error: {}", e);
+            std::process::exit(EXIT_ERROR);
+        }
+        if old == new {
+            eprintln!("error: old and new pin names are the same");
+            std::process::exit(EXIT_ERROR);
+        }
+        let mut outcome = 0u8; // 0 = not found, 1 = renamed, 2 = target exists
+        Store::update(|store| {
+            if let Some(path) = store.pins.remove(old.as_str()) {
+                if store.pins.contains_key(new.as_str()) {
+                    store.pins.insert(old.clone(), path);
+                    outcome = 2;
+                } else {
+                    store.pins.insert(new.clone(), path);
+                    outcome = 1;
+                }
+            }
+        });
+        match outcome {
+            1 => {
+                eprintln!("✓ renamed @{} → @{}", old, new);
+                return;
+            }
+            2 => {
+                eprintln!("error: pin @{} already exists", new);
+                std::process::exit(EXIT_ERROR);
+            }
+            _ => {
+                eprintln!("error: no pin named @{}", old);
+                std::process::exit(EXIT_ERROR);
+            }
+        }
+    }
+
     // jump -
     if cli.query.as_deref() == Some("-") {
         match &store.prev {

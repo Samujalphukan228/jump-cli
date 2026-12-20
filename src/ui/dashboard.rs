@@ -119,6 +119,22 @@ impl DashboardState {
         }
     }
 
+    fn unpin_selected(&mut self, store: &mut Store) -> bool {
+        if !self.focus_pins {
+            self.status = Some("switch to pins (tab) to unpin".to_string());
+            return false;
+        }
+        if let Some((name, _)) = pin_entries(store).get(self.pins_selected) {
+            let name = (*name).clone();
+            if store.pins.remove(&name).is_some() {
+                self.status = Some(format!("unpinned @{}", name));
+                self.clamp(store);
+                return true;
+            }
+        }
+        false
+    }
+
     fn delete_selected(&mut self, store: &mut Store) -> bool {
         if self.focus_pins {
             if let Some((name, _)) = pin_entries(store).get(self.pins_selected) {
@@ -184,6 +200,11 @@ pub fn run_list_dashboard(store: &mut Store) -> std::io::Result<Option<PathBuf>>
                     }
                     KeyCode::Char('d') | KeyCode::Delete => {
                         if state.delete_selected(store) {
+                            store.save();
+                        }
+                    }
+                    KeyCode::Char('u') => {
+                        if state.unpin_selected(store) {
                             store.save();
                         }
                     }
@@ -284,6 +305,7 @@ fn draw_list(f: &mut Frame, store: &Store, state: &mut DashboardState) {
             Hint { key: "tab", label: "pane" },
             Hint { key: "⏎", label: "jump" },
             Hint { key: "d", label: "delete" },
+            Hint { key: "u", label: "unpin" },
             Hint { key: "esc", label: "close" },
         ],
         Some(&trail),

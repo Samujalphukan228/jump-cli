@@ -65,4 +65,8 @@ pub struct Cli {
 
     #[arg(long, value_name = "NAME", help = "Remove pin @NAME")]
     pub unpin: Option<String>,
+
+    /// Rename pin @OLD to @NEW
+    #[arg(long, num_args = 2, value_names = ["OLD", "NEW"])]
+    pub rename_pin: Option<Vec<String>>,
 }
