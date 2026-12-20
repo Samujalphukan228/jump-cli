@@ -1,4 +1,4 @@
-# jump shell wrapper — v0.4.0
+# jump shell wrapper — v0.5.0
 # Directory jumper
 # Installed into ~/.bashrc or ~/.zshrc by install.sh
 

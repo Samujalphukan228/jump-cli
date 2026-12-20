@@ -32,7 +32,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         .map(|p| crate::utils::shorten_path(&p))
         .unwrap_or_else(|| "~".to_string());
 
-    draw_brand_bar(f, chunks[0], "JUMP", &cwd, Some("v0.4.0"));
+    draw_brand_bar(f, chunks[0], "JUMP", &cwd, Some("v0.5.0"));
     draw_rule(f, chunks[1]);
     app.layout.search = chunks[2];
     app.layout.search_text_x = chunks[2].x + 5;

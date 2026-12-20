@@ -5,7 +5,7 @@ set -e
 REPO="https://github.com/Samujalphukan228/jump-cli"
 BIN_NAME="jump-bin"
 BIN_DIR="$HOME/.local/bin"
-VERSION="0.4.0"
+VERSION="0.5.0"
 FORCE_BUILD=0
 
 info()    { printf '  > %s\n' "$1"; }

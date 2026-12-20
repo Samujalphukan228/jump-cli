@@ -1,4 +1,4 @@
-.TH JUMP 1 "2026-12-20" "jump-cli 0.4.0" "User Commands"
+.TH JUMP 1 "2026-12-20" "jump-cli 0.5.0" "User Commands"
 .SH NAME
 jump \- fuzzy directory jumper for the terminal
 .SH SYNOPSIS
@@ -75,11 +75,11 @@ Jump to the previous directory.
 Jump to a pinned directory.
 .SH TUI KEYS
 .TP
-.B Up/Down, Ctrl+P/N, j/k
-Move selection.
+.B Up/Down, Ctrl+P/N, Ctrl+K/J, PageUp/PageDown
+Move selection (PageUp/PageDown move by 10).
 .TP
 .B Enter
-Jump to the selected directory.
+Jump to the selected directory or pin.
 .TP
 .B Esc, Ctrl+C
 Cancel.
@@ -87,17 +87,17 @@ Cancel.
 .B Ctrl+U
 Clear the query.
 .TP
-.B Ctrl+W
-Delete the previous word.
+.B Ctrl+W, Ctrl+Delete, Alt+D
+Delete the previous or next word.
 .TP
-.B Ctrl+Left/Right
-Move by word.
+.B Left/Right, Ctrl+Left/Right
+Move cursor by character or word.
 .TP
-.B Alt+D
-Delete the next word.
+.B Home/End, Ctrl+A/E
+Move cursor to start or end of input.
 .TP
 .B Tab
-Complete the selected directory name as a query token.
+Complete the selected directory name as a query token, or the selected @pin name in pin mode.
 .TP
 .B Ctrl+T
 Toggle a pin for the selected directory.
@@ -106,11 +106,11 @@ Toggle a pin for the selected directory.
 Toggle local+global vs global-only scope.
 .SH DASHBOARD KEYS
 .TP
-.B j/k, Up/Down
+.B Up/Down, j/k, Ctrl+P/N, PageUp/PageDown
 Move selection.
 .TP
-.B Tab, Left/Right
-Switch between history and pins pane.
+.B Tab, Shift+Tab, Left/Right, h/l
+Switch focus between the history and pins panes.
 .TP
 .B Enter
 Jump to the selected directory.
@@ -118,8 +118,11 @@ Jump to the selected directory.
 .B d, Delete
 Remove the selected history entry or pin.
 .TP
-.B q, Esc
-Close.
+.B u
+Unpin the selected pin when the pins pane is focused.
+.TP
+.B q, Esc, Ctrl+C
+Close (exit status 130 if nothing was selected).
 .SH CONFIGURATION
 jump reads optional configuration from
 .I ~/.config/jump/config.toml
@@ -128,10 +131,18 @@ respect_gitignore, and hidden.
 .SH FILES
 .TP
 .I ~/.local/share/jump/data.json
-Visit history, frecency statistics, pins, and previous directory.
+Versioned visit history, frecency statistics, pins, and previous directory.
+Corrupt files are backed up as data.json.corrupt.<timestamp>; writes are atomic and locked.
 .TP
 .I ~/.config/jump/config.toml
-Optional user configuration.
+Optional user configuration (roots, skip_dirs, no_default_skips, local_depth,
+depth, respect_gitignore, hidden).
+.TP
+.I ~/.config/fish/config.fish, ~/.zshrc, ~/.bashrc
+Shell wrapper installed by install.sh for fish, zsh, or bash.
+.TP
+.I ~/.local/share/man/man1/jump.1
+Installed copy of this manual page.
 .SH EXIT STATUS
 .TP
 .B 0
@@ -141,7 +152,7 @@ Success.
 Error (invalid arguments, missing path, I/O error).
 .TP
 .B 130
-Cancelled by the user.
+Cancelled by the user (including closing the dashboard without selecting a directory).
 .SH SEE ALSO
 .BR cd (1),
 .BR find (1),

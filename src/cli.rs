@@ -14,7 +14,7 @@ pub enum CompletionShell {
 #[command(
     name = "jump",
     about = "Instant directory jumper",
-    version = "0.4.0",
+    version = "0.5.0",
     disable_version_flag = true
 )]
 pub struct Cli {

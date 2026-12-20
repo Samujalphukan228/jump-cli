@@ -2,14 +2,14 @@
 
 **cd at the speed of thought. browse files without leaving the terminal.**
 
-[![version](https://img.shields.io/badge/version-0.4.0-lightgrey?style=flat-square)](https://github.com/Samujalphukan228/jump-cli/releases)
+[![version](https://img.shields.io/badge/version-0.5.0-lightgrey?style=flat-square)](https://github.com/Samujalphukan228/jump-cli/releases)
 [![license](https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square)](LICENSE)
 
-**`jump`** — fuzzy directory search with a live TUI
+**`jump`** — fuzzy directory search with a live TUI, pins, frecency, and shell integration for bash, zsh, and fish.
 
 ```bash
 curl -sSf https://raw.githubusercontent.com/Samujalphukan228/jump-cli/master/install.sh | sh
-source ~/.bashrc   # or ~/.zshrc
+source ~/.bashrc   # or ~/.zshrc, or ~/.config/fish/config.fish
 ```
 
 ---
@@ -20,10 +20,10 @@ source ~/.bashrc   # or ~/.zshrc
 
 ```bash
 curl -sSf https://raw.githubusercontent.com/Samujalphukan228/jump-cli/master/install.sh | sh
-source ~/.bashrc   # or ~/.zshrc
+source ~/.bashrc   # or ~/.zshrc / ~/.config/fish/config.fish
 ```
 
-Pre-built binaries are published on [GitHub Releases](https://github.com/Samujalphukan228/jump-cli/releases) for Linux (x86_64, aarch64) and macOS (x86_64, Apple Silicon). Install takes seconds when a release exists for your platform.
+Pre-built binaries are published on [GitHub Releases](https://github.com/Samujalphukan228/jump-cli/releases) for Linux (x86_64, aarch64) and macOS (x86_64, Apple Silicon). The installer detects bash, zsh, or fish, installs the shell wrapper, enables PATH, generates shell completions, and installs the `jump.1` man page.
 
 Force a source build (slower, needs Rust):
 
@@ -31,7 +31,7 @@ Force a source build (slower, needs Rust):
 curl -sSf https://raw.githubusercontent.com/Samujalphukan228/jump-cli/master/install.sh | sh -s -- --build
 ```
 
-**Manual:**
+**Manual (bash/zsh):**
 
 ```bash
 git clone https://github.com/Samujalphukan228/jump-cli
@@ -42,6 +42,8 @@ cp target/release/jump ~/.local/bin/jump-bin
 cat jump.sh >> ~/.bashrc
 source ~/.bashrc
 ```
+
+For fish, append `jump.fish` to `~/.config/fish/config.fish` instead.
 
 **Uninstall:**
 
@@ -55,49 +57,87 @@ source ~/.bashrc
 ## jump — directory search
 
 ```bash
-jump              # open search TUI
-jump src          # search for "src"
-jump api          # substring match
-jump nxb          # initialism — matches nexxupp-backend
-jump -            # go back to previous directory
-jump "nexx src"   # multi-segment — src inside nexx paths
+jump                    # open search TUI
+jump src                # search for "src" (substring, initialism, fuzzy)
+jump nxb                # initialism — matches nexxupp-backend
+jump "nexx src api"     # multi-segment — api inside a path containing nexx and src
+jump ./relative/path    # jump directly to an existing path
+jump ~/projects/api     # tilde paths work too
+jump -                  # go back to the previous directory
+jump @work              # instant jump to pin @work
+jump work               # exact pin names also jump immediately
 ```
 
 **Pins:**
 
 ```bash
-jump --pin work              # pin cwd as @work
-jump --pin api ~/projects/api
-jump work                    # instant jump to pin
-jump --unpin work
-jump --list                  # history + pins dashboard
+jump --pin work                # pin cwd as @work
+jump --pin api ~/projects/api  # pin an explicit directory
+jump --unpin work              # remove pin @work
+jump --rename-pin work office  # rename @work to @office
+jump --list                    # interactive history + pins dashboard
+jump @wo<Tab>                  # in the TUI: complete a pin name
 ```
 
-**Flags:**
+Pin names may contain ASCII letters, digits, `-`, `_`, and `.` (max 64 chars). `--pin` rejects nonexistent paths and non-directories. `@name` queries filter pins by name in the TUI; bare names also match pin names or paths.
+
+**CLI flags:**
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--local-depth` | `4` | Search depth from current directory |
-| `--depth` | `6` | Search depth from home/root |
-| `--root` | `$HOME` | Override search root |
-| `--all` | off | Skip local-first search |
-| `--respect-gitignore` | off | Skip gitignored directories |
-| `--list` | — | Open history and pins dashboard |
-| `--pin <name> [path]` | — | Pin a directory |
-| `--unpin <name>` | — | Remove a pin |
+| `-r, --root <ROOT>` | `$HOME` or config `roots` | Search this root instead of configured roots |
+| `--local-depth <N>` | `4` | Search depth from the current directory |
+| `--depth <N>` | `6` | Search depth from each search root |
+| `--all` | off | Skip local-first search; search only configured roots (TUI starts in global-only scope) |
+| `--respect-gitignore` | off | Respect nested `.gitignore`, global git excludes, `.ignore`, and parent ignore files |
+| `--hidden` | off | Include hidden directories (known metadata dirs such as `.git`/`.cargo` are still skipped) |
+| `--list` | — | Open the interactive history and pins dashboard |
+| `--clean` | — | Prune history entries, pins, and `prev` whose directories no longer exist |
+| `--pin <NAME> [PATH]` | cwd | Pin a directory as `@NAME` |
+| `--unpin <NAME>` | — | Remove pin `@NAME` (exits 1 if missing) |
+| `--rename-pin <OLD> <NEW>` | — | Rename pin `@OLD` to `@NEW` |
+| `--completions <bash\|zsh\|fish>` | — | Print shell completions to stdout (hidden helper, generated by the installer) |
+| `-v, --version` | — | Print version |
+| `-h, --help` | — | Print help |
+
+The internal `-o, --output <FILE>` flag is hidden from help and used only by the shipped shell wrappers. It writes the selected path as a single NUL-terminated record, so directory names containing newlines or trailing whitespace survive the round trip.
 
 ### Jump TUI keys
 
 | Key | Action |
 |-----|--------|
-| Type | Live search |
-| `↑` `↓` / `Ctrl+p` `Ctrl+n` | Move selection |
-| `Enter` | Jump to directory |
-| `Esc` / `Ctrl+c` | Cancel |
+| Type | Live search (debounced, cancellable, streams partial results) |
+| `↑` `↓` / `Ctrl+p` `Ctrl+n` / `Ctrl+k` `Ctrl+j` | Move selection |
+| `PgUp` / `PgDn` | Move by 10 results |
+| `Enter` | Jump to selected directory or pin |
+| `Esc` / `Ctrl+c` | Cancel (exit 130) |
 | `Ctrl+u` | Clear input |
-| `Ctrl+w` | Delete word |
+| `Ctrl+w` | Delete previous word |
+| `Ctrl+Delete` / `Alt+d` | Delete next word |
 | `Home` / `Ctrl+a` | Start of input |
 | `End` / `Ctrl+e` | End of input |
+| `←` `→` | Move cursor |
+| `Ctrl+←` `Ctrl+→` | Move cursor by word |
+| `Tab` | Complete selected result name, or `@pin` name in pin mode |
+| `Ctrl+t` | Toggle a pin for the selected directory (unpins if already pinned) |
+| `Ctrl+g` | Toggle scope: local+global vs global-only |
+| `Backspace` / `Delete` | Edit input |
+
+The header shows result counts split into local/global plus the active scope; each result is tagged `local` or `global`. Local results always rank before global results in the same query.
+
+### Dashboard keys (`jump --list`)
+
+| Key | Action |
+|-----|--------|
+| `↑` `↓` / `j` `k` / `Ctrl+p` `Ctrl+n` | Move selection |
+| `PgUp` / `PgDn` | Move by 10 rows |
+| `Tab` / `Shift+Tab` / `←` `→` / `h` `l` | Switch focus between history and pins panes |
+| `Enter` | Jump to the selected directory (or show a message if it is missing) |
+| `d` / `Delete` | Remove the selected history entry or pin |
+| `u` | Unpin the selected pin when the pins pane is focused |
+| `q` / `Esc` / `Ctrl+c` | Close (exit 130 if nothing was selected) |
+
+Panels scroll to keep the selection visible, show the visible range (`start-end/total`), visit counts, last-visit age, and mark entries/pins whose directory is missing. The footer shows the previous directory when idle. Changes are saved atomically to the store.
 
 ### Jump mouse
 
@@ -108,18 +148,46 @@ jump --list                  # history + pins dashboard
 | Double-click row | Jump |
 | Click search bar | Place cursor |
 
-Results are ranked: exact → prefix → contains → fuzzy. Frecency breaks ties within the same rank.
+Results are ranked local-first, then exact → prefix → contains → fuzzy. Fuzzy scoring prefers consecutive hits, word boundaries, and early matches; frecency breaks remaining ties.
 
 ---
 
 ## How search works
 
-1. **Local first** — searches near your cwd, then home (unless `--all`)
-2. **Background** — TUI opens immediately; results stream in
-3. **Fuzzy** — initialisms (`nxb` → `nexxupp-backend`) and subsequence matching
-4. **Skipped by default** — hidden dirs, `node_modules`, `target/`, build caches, IDE folders
+1. **Local first** — searches near your cwd, then configured roots/home (unless `--all` or global-only scope)
+2. **Background & cancellable** — each keystroke cancels the previous search; the TUI stays responsive
+3. **Streaming** — throttled partial result snapshots appear while walking large trees
+4. **Fuzzy** — substring, initialisms (`nxb` → `nexxupp-backend`), subsequence matching with quality scores
+5. **Gitignore-aware** — optional `ignore`-crate traversal supports nested `.gitignore`, `.ignore`, global excludes, and `require_git(false)`
+6. **Skipped by default** — hidden dirs, `node_modules`, `target/`, build/cache/IDE folders, Python venvs, and user-defined skip patterns (globs supported via `*` and `?`)
+7. **Multiple roots** — all configured `roots` are searched and results deduplicated, keeping local matches first
 
-Data is stored in `~/.local/share/jump/data.json`.
+---
+
+## Configuration
+
+Optional TOML file at `~/.config/jump/config.toml` (all keys optional):
+
+```toml
+# Search roots. When omitted/empty, $HOME is used (unless --root is passed).
+roots = ["~/projects", "~/work"]
+
+# Extra skip patterns (directory names or globs using * and ?), merged with built-ins.
+skip_dirs = ["vendor", "*.generated", ".tmp"]
+
+# Set true to use only skip_dirs and none of the built-in skip list.
+no_default_skips = false
+
+# Search depth defaults (overridden by CLI flags).
+local_depth = 4
+depth = 6
+
+# Toggle defaults for search behavior (CLI flags can only turn them on).
+respect_gitignore = false
+hidden = false
+```
+
+Precedence: CLI flag → config file → built-in default. Missing configured roots produce a warning and are skipped; if none are valid, `jump` exits 1 with an error. Invalid TOML is reported as a warning and ignored.
 
 ---
 
@@ -133,9 +201,55 @@ Data is stored in `~/.local/share/jump/data.json`.
 | `1` | Error (invalid arguments, missing path, missing pin, I/O failure) |
 | `130` | Cancelled by the user (Esc / Ctrl+C in the TUI or dashboard, or closing the dashboard without choosing a directory) |
 
-The shell wrapper propagates the binary's exit status, so `jump || ...` behaves
-as expected. Error messages go to stderr and follow an `error:` prefix; success
-confirmations use `✓`.
+The shell wrappers propagate the binary's exit status, so `jump || ...` behaves as expected. Error messages go to stderr and follow an `error:` prefix; success confirmations use `✓`.
+
+---
+
+## Data, schema, and safety
+
+Data lives in `~/.local/share/jump/data.json` (or `$XDG_DATA_HOME/jump/data.json`):
+
+- `frecency`: per-path visit count and last-visit timestamp (frecency decays over time)
+- `pins`: `name → directory` map
+- `prev`: previous directory for `jump -`
+- `schema_version`: currently `1`
+
+Store writes are atomic (temp file + `sync_all` + rename) and serialized through a `data.json.lock` lock file. Mutations such as visit recording and pin changes reload-modify-save under the lock, so concurrent `jump` processes do not lose updates. Legacy unversioned stores are migrated forward on load. Corrupt or unreadable files are backed up as `data.json.corrupt.<timestamp>` instead of being silently lost, and `jump --clean` prunes entries whose directories have disappeared.
+
+---
+
+## Shell integration, completions, and man page
+
+The installer adds the appropriate wrapper to `~/.bashrc`, `~/.zshrc`, or `~/.config/fish/config.fish`, and configures:
+
+- **Completions** — generated at install time from the binary:
+  - bash: `~/.local/share/bash-completion/completions/jump`
+  - zsh: `~/.zsh/completions/_jump` (plus `fpath` setup)
+  - fish: `~/.config/fish/completions/jump.fish`
+- **Man page** — installed to `~/.local/share/man/man1/jump.1` (run `man jump` if that directory is on your `MANPATH`)
+
+Generate completions manually:
+
+```bash
+jump-bin --completions bash > ~/.local/share/bash-completion/completions/jump
+jump-bin --completions zsh  > ~/.zsh/completions/_jump
+jump-bin --completions fish > ~/.config/fish/completions/jump.fish
+```
+
+Wrappers call `jump-bin --output <tmpfile>` and read back one NUL-terminated path, then `cd --` to it; cancellation and error codes are returned unchanged.
+
+---
+
+## Development
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all --locked
+cargo build --release --locked
+```
+
+CI runs all four checks on pushes and pull requests to `master`/`main`. Unit tests cover search ranking/parsing/traversal, filters/globs/build artifacts, app editing and pin matching, store persistence/migrations/corruption backups/pruning, CLI parsing, config parsing, and utilities.
 
 ---
 
@@ -143,12 +257,28 @@ confirmations use `✓`.
 
 ```
 jump-cli/
-├── install.sh      # installer + uninstaller
-├── jump.sh         # shell wrapper (jump function)
+├── install.sh          # installer + uninstaller (bash/zsh/fish, completions, man)
+├── jump.sh             # bash/zsh shell wrapper (jump function)
+├── jump.fish           # fish shell wrapper
+├── jump.1              # man page
+├── CHANGELOG.md        # release notes
 ├── src/
-│   ├── main.rs     # CLI entry
-│   ├── search.rs   # directory search
-│   └── ui/         # jump TUI + shared chrome
+│   ├── main.rs         # CLI entry, pin/clean/list flows, output protocol
+│   ├── cli.rs          # clap definitions + completions enum
+│   ├── config.rs       # colors, built-in skip list, TOML config loader
+│   ├── filter.rs       # glob matching, skip rules, build-artifact detection
+│   ├── search.rs       # query parsing, fuzzy scoring, traversal, ranking/merge
+│   ├── store.rs        # atomic/locked JSON store, schema migration, prune
+│   ├── app.rs          # TUI state, editing, pin matching, completion
+│   ├── utils.rs        # tilde/path resolution, formatting, rank badges
+│   └── ui/
+│       ├── tui.rs      # jump TUI event loop, search jobs, pin/scope toggles
+│       ├── dashboard.rs# interactive --list history/pins dashboard
+│       ├── draw.rs     # TUI layout
+│       ├── components.rs
+│       ├── chrome.rs   # VOID design primitives
+│       ├── helpers.rs  # terminal init/restore
+│       └── layout.rs   # mouse hit-testing layout
 └── LICENSE
 ```
 
@@ -157,9 +287,9 @@ jump-cli/
 ## Requirements
 
 - Linux or macOS
-- `git`
+- `git` (source build)
 - Rust (installed automatically by `install.sh` if missing)
-- bash or zsh for shell integration
+- bash, zsh, or fish for shell integration
 
 ---
 
