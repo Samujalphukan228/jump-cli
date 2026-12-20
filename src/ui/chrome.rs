@@ -1,4 +1,4 @@
-// src/ui/chrome.rs — Midnight design system primitives
+// src/ui/chrome.rs — Midnight Black design system primitives
 
 use ratatui::{
     layout::{Alignment, Rect},
@@ -11,8 +11,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::*;
 
-pub const MAX_CONTENT_WIDTH: u16 = 104;
-
 pub struct Hint<'a> {
     pub key: &'a str,
     pub label: &'a str,
@@ -22,12 +20,9 @@ pub fn clear(f: &mut Frame, area: Rect) {
     f.render_widget(Block::default().style(Style::default().bg(BG)), area);
 }
 
-/// Center the interface in a calm, fixed-width column on wide terminals.
+/// Use the full terminal width with no centering or column cap.
 pub fn content_shell(area: Rect) -> Rect {
-    let width = area.width.min(MAX_CONTENT_WIDTH);
-    let x = area.x + area.width.saturating_sub(width) / 2;
-    let pad = if width > 48 { 2 } else { 1 };
-    Rect::new(x + pad, area.y, width.saturating_sub(pad * 2), area.height)
+    area
 }
 
 pub fn spinner(tick: u64) -> &'static str {

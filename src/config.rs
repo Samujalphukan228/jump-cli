@@ -5,27 +5,27 @@ use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
 
-// ── Midnight design system — deep ink with an azure accent ──────────────────
+// ── Midnight Black design system — true-black base with an azure accent ────
 
-pub const BG: Color = Color::Rgb(10, 14, 22);
-pub const BG_SURFACE: Color = Color::Rgb(15, 21, 34);
-pub const BG_CARD: Color = Color::Rgb(20, 28, 45);
-pub const BG_INSET: Color = Color::Rgb(8, 12, 19);
-pub const BG_SELECTED: Color = Color::Rgb(26, 40, 66);
-pub const BG_HOVER: Color = Color::Rgb(20, 30, 49);
+pub const BG: Color = Color::Rgb(0, 0, 0);
+pub const BG_SURFACE: Color = Color::Rgb(9, 9, 11);
+pub const BG_CARD: Color = Color::Rgb(18, 18, 22);
+pub const BG_INSET: Color = Color::Rgb(6, 6, 8);
+pub const BG_SELECTED: Color = Color::Rgb(28, 30, 36);
+pub const BG_HOVER: Color = Color::Rgb(18, 19, 23);
 
-pub const TEXT: Color = Color::Rgb(224, 232, 246);
-pub const TEXT_BRIGHT: Color = Color::Rgb(246, 250, 255);
-pub const TEXT_DIM: Color = Color::Rgb(156, 171, 197);
-pub const MUTED: Color = Color::Rgb(108, 125, 154);
-pub const GHOST: Color = Color::Rgb(65, 79, 104);
+pub const TEXT: Color = Color::Rgb(228, 230, 235);
+pub const TEXT_BRIGHT: Color = Color::Rgb(250, 250, 252);
+pub const TEXT_DIM: Color = Color::Rgb(158, 162, 172);
+pub const MUTED: Color = Color::Rgb(108, 112, 122);
+pub const GHOST: Color = Color::Rgb(64, 67, 76);
 
-pub const BORDER: Color = Color::Rgb(30, 41, 62);
-pub const BORDER_BRIGHT: Color = Color::Rgb(52, 70, 102);
+pub const BORDER: Color = Color::Rgb(32, 34, 40);
+pub const BORDER_BRIGHT: Color = Color::Rgb(58, 62, 72);
 
 pub const ACCENT: Color = Color::Rgb(122, 162, 247);
-pub const ACCENT_BRIGHT: Color = Color::Rgb(177, 203, 255);
-pub const ACCENT_DIM: Color = Color::Rgb(64, 91, 145);
+pub const ACCENT_BRIGHT: Color = Color::Rgb(180, 205, 255);
+pub const ACCENT_DIM: Color = Color::Rgb(62, 88, 140);
 
 pub const SUCCESS: Color = Color::Rgb(158, 206, 106);
 pub const WARNING: Color = Color::Rgb(224, 175, 104);

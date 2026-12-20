@@ -2,6 +2,14 @@
 
 All notable changes to `jump-cli` are documented here.
 
+## [0.6.1] - 2026-12-20
+
+### Changed
+
+- Switched the TUI palette to **Midnight Black**: a true-black background with neutral dark surfaces while keeping the azure accent and amber pins.
+- Removed the centered 104-column cap and side gutters so the jump TUI and `--list` dashboard stretch across the full terminal width.
+- Version bumped to `0.6.1`.
+
 ## [0.6.0] - 2026-12-20
 
 ### Changed
