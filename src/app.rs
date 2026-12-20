@@ -311,3 +311,121 @@ impl App {
         self.scroll_offset = 0;
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app_with(input: &str, pins: &[(&str, &str)]) -> App {
+        let map: HashMap<String, String> = pins
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        App::new(input, map, HashMap::new(), true)
+    }
+
+    fn pin_names(app: &App) -> Vec<String> {
+        app.matching_pins()
+            .into_iter()
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    #[test]
+    fn pin_mode_matches_only_pin_names_with_exact_first() {
+        let app = app_with(
+            "@a",
+            &[("a", "/tmp/one"), ("ab", "/tmp/two"), ("b", "/tmp/a-path")],
+        );
+        assert_eq!(app.pin_query(), Some("a"));
+        assert!(app.is_pin_mode());
+        assert_eq!(pin_names(&app), vec!["a", "ab"]);
+
+        let none = app_with("@projects", &[("work", "/projects/xyz")]);
+        assert!(none.matching_pins().is_empty());
+    }
+
+    #[test]
+    fn non_pin_input_matches_names_and_paths() {
+        let app = app_with("proj", &[("work", "/projects/xyz"), ("play", "/tmp/play")]);
+        assert_eq!(pin_names(&app), vec!["work"]);
+        let empty = app_with("", &[("z", "/z"), ("a", "/a")]);
+        assert_eq!(pin_names(&empty), vec!["a", "z"]);
+    }
+
+    #[test]
+    fn navigation_and_clamping() {
+        let mut app = app_with("", &[]);
+        app.results.matches = vec![PathBuf::from("/a"), PathBuf::from("/b")];
+        app.move_down();
+        assert_eq!(app.selected, 1);
+        app.move_down();
+        assert_eq!(app.selected, 0);
+        app.move_up();
+        assert_eq!(app.selected, 1);
+        app.page_down(10);
+        assert_eq!(app.selected, 1);
+        app.page_up(1);
+        assert_eq!(app.selected, 0);
+        app.adjust_scroll(1);
+        app.move_down();
+        app.adjust_scroll(1);
+        assert_eq!(app.scroll_offset, 1);
+        app.results.matches.clear();
+        app.clamp_selected();
+        assert_eq!(app.selected, 0);
+        assert_eq!(app.scroll_offset, 0);
+    }
+
+    #[test]
+    fn editing_operations_respect_cursor() {
+        let mut app = app_with("foo bar baz", &[]);
+        app.cursor = 4;
+        app.delete_word_forward();
+        assert_eq!(app.input, "foo  baz");
+        app.insert_char('x');
+        assert_eq!(app.input, "foo x baz");
+        app.cursor = app.input.len();
+        app.backspace();
+        assert_eq!(app.input, "foo x ba");
+        app.cursor = 1;
+        app.delete_char();
+        assert_eq!(app.input, "fo x ba");
+        app.cursor = app.input.len();
+        app.cursor_word_left();
+        assert_eq!(app.cursor, 5);
+        app.cursor_word_right();
+        assert_eq!(app.cursor, app.input.len());
+        app.clear_input();
+        assert!(app.input.is_empty());
+        assert_eq!(app.cursor, 0);
+    }
+
+    #[test]
+    fn delete_word_removes_previous_word() {
+        let mut app = app_with("alpha beta gamma", &[]);
+        app.delete_word();
+        assert_eq!(app.input, "alpha beta");
+        app.clear_input();
+        app.insert_char('é');
+        app.insert_char('x');
+        app.backspace();
+        assert_eq!(app.input, "é");
+    }
+
+    #[test]
+    fn complete_selected_completes_result_or_pin_token() {
+        let mut app = app_with("al", &[]);
+        app.results.matches = vec![PathBuf::from("/tmp/alpha")];
+        assert!(app.complete_selected());
+        assert_eq!(app.input, "alpha");
+
+        let mut app = app_with("pro", &[]);
+        app.results.matches = vec![PathBuf::from("/tmp/alpha")];
+        assert!(app.complete_selected());
+        assert_eq!(app.input, "pro alpha");
+
+        let mut app = app_with("@wo", &[("work", "/tmp/work"), ("world", "/tmp/world")]);
+        assert!(app.complete_selected());
+        assert_eq!(app.input, "@work");
+    }
+}

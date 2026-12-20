@@ -347,3 +347,247 @@ pub fn merge_local_first(
     });
     merged.into_iter().map(|(_, p)| p).collect()
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "jump-search-test-{}-{}-{}",
+            tag,
+            std::process::id(),
+            nanos
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn opts(depth: usize) -> SearchOptions {
+        SearchOptions {
+            max_depth: depth,
+            respect_gitignore: false,
+            hidden: false,
+            skip_dirs: vec!["vendor".into()],
+        }
+    }
+
+    #[test]
+    fn rank_name_orders_exact_prefix_contains_fuzzy() {
+        assert_eq!(rank_name("src", "src"), 0);
+        assert_eq!(rank_name("src", "sr"), 1);
+        assert_eq!(rank_name("my-src", "src"), 2);
+        assert_eq!(rank_name("my-src", "zzz"), 3);
+    }
+
+    #[test]
+    fn parse_query_splits_path_filters_and_name() {
+        let parts = parse_query("  NeXX   SRC   api ");
+        assert_eq!(parts.path_filters, vec!["nexx", "src"]);
+        assert_eq!(parts.name_query, "api");
+        let single = parse_query("api");
+        assert!(single.path_filters.is_empty());
+        assert_eq!(single.name_query, "api");
+        assert_eq!(parse_query("   ").name_query, "");
+    }
+
+    #[test]
+    fn fuzzy_scoring_rewards_consecutive_and_boundaries() {
+        assert!(fuzzy_score("nexxupp-backend", "nxb").is_some());
+        assert!(fuzzy_score("nexxupp-backend", "zzz").is_none());
+        assert_eq!(fuzzy_score("abc", ""), Some(0));
+        let consecutive = fuzzy_score("abcdef", "abc").unwrap();
+        let spaced = fuzzy_score("axbxcx", "abc").unwrap();
+        assert!(consecutive > spaced);
+        let boundary = fuzzy_score("foo-bar", "fb").unwrap();
+        let interior = fuzzy_score("fxxb", "fb").unwrap();
+        assert!(boundary > interior);
+    }
+
+    #[test]
+    fn match_quality_orders_exact_over_prefix_over_contains_over_fuzzy() {
+        let exact = match_quality("src", "src");
+        let prefix = match_quality("src-tools", "src");
+        let contains = match_quality("my-src", "src");
+        let fuzzy = match_quality("super-rust-code", "src");
+        assert!(exact > prefix);
+        assert!(prefix > contains);
+        assert!(contains > fuzzy);
+        assert_eq!(match_quality("anything", ""), 0);
+    }
+
+    #[test]
+    fn search_finds_matching_directories_and_respects_hidden_and_skips() {
+        let root = temp_dir("walk");
+        for rel in [
+            "alpha",
+            "beta/alpha-child",
+            "alpha/nested/alpha-deep",
+            ".hidden/alpha-hidden",
+            ".alpha-dot",
+            "node_modules/alpha-mod",
+            "vendor/alpha-vendor",
+            "target/debug/alpha-build",
+        ] {
+            fs::create_dir_all(root.join(rel)).unwrap();
+        }
+
+        let frecency = HashMap::new();
+        let found = search_with_cancel(&root, "alpha", &opts(6), &frecency, None);
+        let names: Vec<String> = found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.contains(&"alpha".to_string()));
+        assert!(names.contains(&"alpha-child".to_string()));
+        assert!(names.contains(&"alpha-deep".to_string()));
+        assert!(!names.contains(&"alpha-build".to_string()));
+        assert!(!names.contains(&"alpha-mod".to_string()));
+        assert!(!names.contains(&"alpha-vendor".to_string()));
+        assert!(!names.contains(&"alpha-hidden".to_string()));
+        assert!(!names.contains(&"alpha-dot".to_string()));
+
+        let mut no_skip_opts = opts(6);
+        no_skip_opts.skip_dirs.clear();
+        let no_skip = search_with_cancel(&root, "alpha", &no_skip_opts, &frecency, None);
+        let no_skip_names: Vec<String> = no_skip
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(no_skip_names.contains(&"alpha-vendor".to_string()));
+        assert!(!no_skip_names.contains(&"alpha-mod".to_string()));
+        assert!(!no_skip_names.contains(&"alpha-build".to_string()));
+
+        let mut hidden_opts = opts(6);
+        hidden_opts.hidden = true;
+        hidden_opts.skip_dirs = vec!["vendor".into(), "target".into()];
+        let hidden_found = search_with_cancel(&root, "alpha", &hidden_opts, &frecency, None);
+        let hidden_names: Vec<String> = hidden_found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(hidden_names.contains(&"alpha-hidden".to_string()));
+        assert!(hidden_names.contains(&".alpha-dot".to_string()));
+        assert!(!hidden_names.contains(&"alpha-mod".to_string()));
+        assert!(!hidden_names.contains(&"alpha-vendor".to_string()));
+        assert!(!hidden_names.contains(&"alpha-build".to_string()));
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn search_respects_depth_limit() {
+        let root = temp_dir("depth");
+        fs::create_dir_all(root.join("alpha/deep/alpha-deep")).unwrap();
+        let frecency = HashMap::new();
+        let shallow = search_with_cancel(&root, "alpha", &opts(1), &frecency, None);
+        let names: Vec<String> = shallow
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["alpha"]);
+        let deep = search_with_cancel(&root, "alpha", &opts(3), &frecency, None);
+        assert_eq!(deep.len(), 2);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn search_respects_gitignore_when_enabled() {
+        let root = temp_dir("gitignore");
+        fs::create_dir_all(root.join("ignored/alpha-ignored")).unwrap();
+        fs::create_dir_all(root.join("kept/alpha-kept")).unwrap();
+        fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
+        let frecency = HashMap::new();
+
+        let off = search_with_cancel(&root, "alpha", &opts(4), &frecency, None);
+        assert_eq!(off.len(), 2);
+
+        let mut on_opts = opts(4);
+        on_opts.respect_gitignore = true;
+        let on = search_with_cancel(&root, "alpha", &on_opts, &frecency, None);
+        let names: Vec<String> = on
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["alpha-kept"]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn multi_segment_query_filters_on_parent_path() {
+        let root = temp_dir("multi");
+        fs::create_dir_all(root.join("beta/alpha-child")).unwrap();
+        fs::create_dir_all(root.join("gamma/alpha-other")).unwrap();
+        let frecency = HashMap::new();
+        let found = search_with_cancel(&root, "beta alpha", &opts(4), &frecency, None);
+        let names: Vec<String> = found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["alpha-child"]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cancellation_stops_search_and_streaming_matches_plain_search() {
+        let root = temp_dir("cancel");
+        for i in 0..5 {
+            fs::create_dir_all(root.join(format!("alpha-{}", i))).unwrap();
+        }
+        let frecency = HashMap::new();
+        let cancelled = search_with_cancel(&root, "alpha", &opts(3), &frecency, Some(&|| true));
+        assert!(cancelled.is_empty());
+        let mut snapshots = 0usize;
+        let streamed = search_streaming(
+            &root,
+            "alpha",
+            &opts(3),
+            &frecency,
+            Some(&|| false),
+            |_| snapshots += 1,
+        );
+        let plain = search_with_cancel(&root, "alpha", &opts(3), &frecency, None);
+        assert_eq!(streamed, plain);
+        assert_eq!(streamed.len(), 5);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn merge_puts_local_results_first_and_dedupes() {
+        let frecency = HashMap::new();
+        let local = vec![PathBuf::from("/x/zzz"), PathBuf::from("/x/dup")];
+        let global = vec![
+            PathBuf::from("/x/aaa"),
+            PathBuf::from("/x/dup"),
+            PathBuf::from("/x/bbb"),
+        ];
+        let merged = merge_local_first(local, global, "aaa", &frecency);
+        let pos = |needle: &str| merged.iter().position(|p| p == &PathBuf::from(needle));
+        assert!(pos("/x/zzz").unwrap() < pos("/x/aaa").unwrap());
+        assert!(pos("/x/dup").unwrap() < pos("/x/aaa").unwrap());
+        assert!(pos("/x/dup").unwrap() < pos("/x/bbb").unwrap());
+        assert_eq!(merged.len(), 4);
+        assert_eq!(merged.iter().filter(|p| p.ends_with("dup")).count(), 1);
+    }
+
+    #[test]
+    fn merge_uses_frecency_to_break_ties() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut frecency = HashMap::new();
+        frecency.insert(
+            "/x/bbb".to_string(),
+            VisitStats { visits: 10, last: now },
+        );
+        let local = vec![PathBuf::from("/x/aaa"), PathBuf::from("/x/bbb")];
+        let merged = merge_local_first(local, vec![], "zz", &frecency);
+        assert_eq!(merged[0], PathBuf::from("/x/bbb"));
+    }
+}

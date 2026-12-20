@@ -71,3 +71,83 @@ pub struct Cli {
     #[arg(long, num_args = 2, value_names = ["OLD", "NEW"])]
     pub rename_pin: Option<Vec<String>>,
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn clap_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn defaults_parse_cleanly() {
+        let cli = Cli::try_parse_from(["jump"]).unwrap();
+        assert!(cli.query.is_none());
+        assert_eq!(cli.local_depth, None);
+        assert_eq!(cli.depth, None);
+        assert!(!cli.all);
+        assert!(!cli.hidden);
+        assert!(!cli.clean);
+        assert!(!cli.list);
+        assert!(cli.pin.is_none());
+        assert!(cli.unpin.is_none());
+        assert!(cli.rename_pin.is_none());
+    }
+
+    #[test]
+    fn parses_search_flags_and_query() {
+        let cli = Cli::try_parse_from([
+            "jump",
+            "--root",
+            "/tmp",
+            "--local-depth",
+            "3",
+            "--depth",
+            "5",
+            "--all",
+            "--respect-gitignore",
+            "--hidden",
+            "api",
+        ])
+        .unwrap();
+        assert_eq!(cli.root, Some(PathBuf::from("/tmp")));
+        assert_eq!(cli.local_depth, Some(3));
+        assert_eq!(cli.depth, Some(5));
+        assert!(cli.all);
+        assert!(cli.respect_gitignore);
+        assert!(cli.hidden);
+        assert_eq!(cli.query.as_deref(), Some("api"));
+    }
+
+    #[test]
+    fn parses_pin_management_arguments() {
+        let one = Cli::try_parse_from(["jump", "--pin", "work"]).unwrap();
+        assert_eq!(one.pin, Some(vec!["work".to_string()]));
+        let two = Cli::try_parse_from(["jump", "--pin", "work", "/tmp"]).unwrap();
+        assert_eq!(
+            two.pin,
+            Some(vec!["work".to_string(), "/tmp".to_string()])
+        );
+        let unpin = Cli::try_parse_from(["jump", "--unpin", "work"]).unwrap();
+        assert_eq!(unpin.unpin.as_deref(), Some("work"));
+        let rename = Cli::try_parse_from(["jump", "--rename-pin", "old", "new"]).unwrap();
+        assert_eq!(
+            rename.rename_pin,
+            Some(vec!["old".to_string(), "new".to_string()])
+        );
+        assert!(Cli::try_parse_from(["jump", "--rename-pin", "only-one"]).is_err());
+        assert!(Cli::try_parse_from(["jump", "--pin"]).is_err());
+    }
+
+    #[test]
+    fn parses_completions_and_hides_output_flag() {
+        let cli = Cli::try_parse_from(["jump", "--completions", "bash"]).unwrap();
+        assert!(matches!(cli.completions, Some(CompletionShell::Bash)));
+        let help = Cli::command().render_help().to_string();
+        assert!(!help.contains("--output"));
+        assert!(help.contains("--hidden"));
+        assert!(help.contains("--rename-pin"));
+    }
+}

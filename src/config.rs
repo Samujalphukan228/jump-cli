@@ -101,3 +101,48 @@ pub fn effective_skip_dirs(cfg: &FileConfig) -> Vec<String> {
     }
     list
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effective_skips_include_defaults_and_user_entries() {
+        let mut cfg = FileConfig::default();
+        cfg.skip_dirs = vec!["  custom  ".into(), "node_modules".into(), "".into()];
+        let list = effective_skip_dirs(&cfg);
+        assert!(list.iter().any(|s| s == "node_modules"));
+        assert!(list.iter().any(|s| s == "custom"));
+        assert_eq!(list.iter().filter(|s| *s == "node_modules").count(), 1);
+    }
+
+    #[test]
+    fn no_default_skips_uses_only_user_entries() {
+        let cfg = FileConfig {
+            skip_dirs: vec!["foo".into()],
+            no_default_skips: true,
+            ..Default::default()
+        };
+        assert_eq!(effective_skip_dirs(&cfg), vec!["foo".to_string()]);
+    }
+
+    #[test]
+    fn parses_toml_config() {
+        let raw = r#"
+roots = ["/tmp", "/var"]
+skip_dirs = ["vendor"]
+no_default_skips = true
+local_depth = 2
+depth = 5
+respect_gitignore = true
+hidden = true
+"#;
+        let cfg: FileConfig = toml::from_str(raw).unwrap();
+        assert_eq!(cfg.roots, vec![PathBuf::from("/tmp"), PathBuf::from("/var")]);
+        assert_eq!(cfg.skip_dirs, vec!["vendor".to_string()]);
+        assert!(cfg.no_default_skips);
+        assert_eq!(cfg.local_depth, Some(2));
+        assert_eq!(cfg.depth, Some(5));
+        assert_eq!(cfg.respect_gitignore, Some(true));
+        assert_eq!(cfg.hidden, Some(true));
+    }
+}

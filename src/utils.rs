@@ -67,3 +67,70 @@ pub fn rank_badge(rank: u8) -> (&'static str, Color) {
         _ => ("fuzzy ", MUTED),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn expand_tilde_handles_home_prefix() {
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(expand_tilde("~"), home);
+            assert_eq!(expand_tilde("~/code"), home.join("code"));
+        }
+        assert_eq!(expand_tilde("/absolute/path"), PathBuf::from("/absolute/path"));
+    }
+
+    #[test]
+    fn resolve_path_query_finds_existing_paths_and_rejects_others() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "jump-utils-test-{}-{}",
+            std::process::id(),
+            nanos
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let canonical = dir.canonicalize().unwrap();
+        assert_eq!(
+            resolve_path_query(dir.to_str().unwrap()),
+            Some(canonical.clone())
+        );
+        assert_eq!(
+            resolve_path_query(&format!("'{}'", dir.display())),
+            Some(canonical)
+        );
+        assert_eq!(resolve_path_query(""), None);
+        assert_eq!(
+            resolve_path_query(dir.join("missing").to_str().unwrap()),
+            None
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn format_time_buckets() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        assert_eq!(format_time(now), "now");
+        assert_eq!(format_time(now.saturating_sub(120)), "2m");
+        assert_eq!(format_time(now.saturating_sub(7200)), "2h");
+        assert_eq!(format_time(now.saturating_sub(2 * 86400)), "2d");
+        assert_eq!(format_time(now.saturating_sub(70 * 86400)), "2mo");
+    }
+
+    #[test]
+    fn rank_badges_cover_all_ranks() {
+        assert_eq!(rank_badge(0).0, "exact ");
+        assert_eq!(rank_badge(1).0, "prefix");
+        assert_eq!(rank_badge(2).0, "match ");
+        assert_eq!(rank_badge(3).0, "fuzzy ");
+        assert_eq!(rank_badge(9).0, "fuzzy ");
+    }
+}
