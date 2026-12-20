@@ -23,9 +23,24 @@ detect_shell_rc() {
     case "$SHELL" in
         */zsh)  printf '%s\n' "$HOME/.zshrc" ;;
         */bash) printf '%s\n' "$HOME/.bashrc" ;;
-        */fish) die "fish is not supported yet — use bash or zsh, or load jump.sh manually" ;;
+        */fish) printf '%s\n' "$HOME/.config/fish/config.fish" ;;
         *)      printf '%s\n' "$HOME/.bashrc" ;;
     esac
+}
+
+shell_is_fish() {
+    case "$SHELL" in
+        */fish) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+wrapper_name() {
+    if shell_is_fish; then
+        printf '%s\n' "jump.fish"
+    else
+        printf '%s\n' "jump.sh"
+    fi
 }
 
 detect_target() {
@@ -86,14 +101,15 @@ uninstall() {
     exit 0
 }
 
-fetch_jump_sh() {
+fetch_jump_wrapper() {
     TMP_SH=$(mktemp)
     for ref in "v$VERSION" "master"; do
-        if curl -fsSL "$REPO/raw/$ref/jump.sh" -o "$TMP_SH" 2>/dev/null; then
+        if curl -fsSL "$REPO/raw/$ref/$WRAPPER_FILE" -o "$TMP_SH" 2>/dev/null; then
             JUMP_SH="$TMP_SH"
             return 0
         fi
     done
+    rm -f "$TMP_SH"
     return 1
 }
 
@@ -146,15 +162,12 @@ build_binary() {
     mkdir -p "$BIN_DIR"
     cp "$TMP_DIR/jump-cli/target/release/jump" "$BIN_DIR/$BIN_NAME"
     chmod +x "$BIN_DIR/$BIN_NAME"
-    JUMP_SH="$TMP_DIR/jump-cli/jump.sh"
-    [ -f "$JUMP_SH" ] || die "jump.sh missing in repository checkout"
-    success "installed $BIN_DIR/$BIN_NAME (built from source)"
-
-    # only remove TMP if jump.sh was copied from here
-    _keep_sh="$JUMP_SH"
+    local_wrapper="$TMP_DIR/jump-cli/$WRAPPER_FILE"
+    [ -f "$local_wrapper" ] || die "$WRAPPER_FILE missing in repository checkout"
+    JUMP_SH=$(mktemp)
+    cp "$local_wrapper" "$JUMP_SH"
     rm -rf "$TMP_DIR"
-    JUMP_SH="$_keep_sh"
-    [ -f "$JUMP_SH" ] || fetch_jump_sh || die "could not fetch jump.sh"
+    success "installed $BIN_DIR/$BIN_NAME (built from source)"
 }
 
 install_wrapper() {
@@ -175,7 +188,11 @@ ensure_path() {
         *":$BIN_DIR:"*) ;;
         *)
             if ! grep -Fq "$BIN_DIR" "$RC" 2>/dev/null; then
-                printf '\nexport PATH="%s:$PATH"\n' "$BIN_DIR" >> "$RC"
+                if shell_is_fish; then
+                    printf '\nfish_add_path "%s"\n' "$BIN_DIR" >> "$RC"
+                else
+                    printf '\nexport PATH="%s:$PATH"\n' "$BIN_DIR" >> "$RC"
+                fi
                 success "added $BIN_DIR to PATH in $RC"
             fi
             ;;
@@ -196,12 +213,13 @@ fi
 print_header
 
 JUMP_SH=""
+WRAPPER_FILE=$(wrapper_name)
 
 if [ "$FORCE_BUILD" -eq 1 ]; then
     install_rust_if_needed
     build_binary
 elif download_binary; then
-    fetch_jump_sh || die "could not fetch jump.sh"
+    fetch_jump_wrapper || die "could not fetch $WRAPPER_FILE"
 else
     warn "no pre-built binary for this platform — building from source"
     install_rust_if_needed
