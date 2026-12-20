@@ -104,6 +104,19 @@ fn main() {
         }
     }
 
+    // Direct path support: `jump ./foo`, `jump ../bar`, `jump ~/code`, `jump src`
+    if let Some(ref q) = cli.query {
+        if let Some(target) = crate::utils::resolve_path_query(q) {
+            if target.is_dir() {
+                emit_target(&target, &cli.output, &mut store);
+            } else {
+                eprintln!("✗ not a directory: {}", target.display());
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
+
     // Open TUI
     let root = cli
         .root
