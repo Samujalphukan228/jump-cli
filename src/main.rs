@@ -36,8 +36,11 @@ fn emit_target(target: &PathBuf, output: &Option<PathBuf>) {
         store.record_visit(&target_str);
     });
     if let Some(output_path) = output {
-        fs::write(output_path, target.to_string_lossy().as_bytes())
-            .expect("Failed to write output file");
+        // Internal wrapper protocol: a single NUL-terminated path record so
+        // directory names containing newlines or trailing whitespace survive.
+        let mut record = target_str.into_bytes();
+        record.push(0);
+        fs::write(output_path, record).expect("Failed to write output file");
     } else {
         println!("{}", target.display());
     }

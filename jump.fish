@@ -15,10 +15,15 @@ function __jump_cd
         return $exit_code
     end
     if test -s $tmp
-        set -l target (cat $tmp)
+        set -l target ""
+        read -z target < $tmp
         rm -f $tmp
-        cd $target
-        or return 1
+        if test -n "$target"
+            cd -- "$target"
+            or return 1
+        else
+            return 1
+        end
     else
         rm -f $tmp
     end

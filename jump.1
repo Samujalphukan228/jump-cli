@@ -33,6 +33,10 @@ Respect nested .gitignore, global git excludes, and .ignore files.
 .B \-\-hidden
 Include hidden directories (known metadata folders such as .git remain skipped).
 .TP
+.BI \-o ", " \-\-output " " FILE
+Internal option used by the shipped shell wrappers: write the selected path to
+FILE as a single NUL-terminated record (newline-safe). Hidden from \-\-help.
+.TP
 .B \-\-list
 Open the interactive history and pins dashboard.
 .TP

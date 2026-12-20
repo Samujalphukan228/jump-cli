@@ -45,7 +45,8 @@ pub struct Cli {
     #[arg(long)]
     pub hidden: bool,
 
-    #[arg(short, long)]
+    /// Internal: write the selected path as a NUL-terminated record to FILE (used by shell wrappers)
+    #[arg(short, long, hide = true, value_name = "FILE")]
     pub output: Option<PathBuf>,
 
     #[arg(long)]

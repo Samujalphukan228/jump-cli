@@ -14,17 +14,18 @@ _jump_cd() {
         return $exit_code
     fi
     if [ -s "$tmp" ]; then
-        local target
-        target=$(cat "$tmp")
+        local target=""
+        IFS= read -r -d '' target < "$tmp"
         rm -f "$tmp"
-        cd "$target" || return 1
+        [ -n "$target" ] || return 1
+        cd -- "$target" || return 1
     else
         rm -f "$tmp"
     fi
 }
 
 function jump() {
-    if [ "$1" = "-" ]; then
+    if [ "${1:-}" = "-" ]; then
         _jump_cd -
         return $?
     fi
