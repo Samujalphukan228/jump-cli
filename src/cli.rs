@@ -59,9 +59,10 @@ pub struct Cli {
     #[arg(long, value_enum, value_name = "SHELL", hide = true)]
     pub completions: Option<CompletionShell>,
 
-    #[arg(long, num_args = 1..=2, value_names = ["NAME", "PATH"])]
+    /// Pin a directory as @NAME (PATH defaults to the current directory)
+    #[arg(long, num_args = 1..=2, value_names = ["NAME", "[PATH]"])]
     pub pin: Option<Vec<String>>,
 
-    #[arg(long, value_name = "NAME")]
+    #[arg(long, value_name = "NAME", help = "Remove pin @NAME")]
     pub unpin: Option<String>,
 }

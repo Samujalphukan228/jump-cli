@@ -43,6 +43,30 @@ fn emit_target(target: &PathBuf, output: &Option<PathBuf>) {
     }
 }
 
+fn validate_pin_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("pin name cannot be empty".to_string());
+    }
+    if name == "-" || name == "." || name == ".." {
+        return Err(format!("'{}' is not a valid pin name", name));
+    }
+    if name.starts_with('@') {
+        return Err("pin name must not start with '@'".to_string());
+    }
+    if name.len() > 64 {
+        return Err("pin name is too long (max 64 characters)".to_string());
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(
+            "pin name may only contain ASCII letters, digits, '-', '_' and '.'".to_string(),
+        );
+    }
+    Ok(())
+}
+
 fn main() {
     let cli = Cli::parse();
     if let Some(shell) = cli.completions {
@@ -72,11 +96,23 @@ fn main() {
     // --pin
     if let Some(pin_args) = cli.pin {
         let name = &pin_args[0];
-        let path = if pin_args.len() == 2 {
-            PathBuf::from(&pin_args[1])
+        if let Err(e) = validate_pin_name(name) {
+            eprintln!("error: {}", e);
+            std::process::exit(EXIT_ERROR);
+        }
+        let path = if let Some(p) = pin_args.get(1) {
+            crate::utils::expand_tilde(p)
         } else {
             std::env::current_dir().expect("Could not get current dir")
         };
+        if !path.exists() {
+            eprintln!("error: pin path does not exist: {}", path.display());
+            std::process::exit(EXIT_ERROR);
+        }
+        if !path.is_dir() {
+            eprintln!("error: pin path is not a directory: {}", path.display());
+            std::process::exit(EXIT_ERROR);
+        }
         let canonical = path.canonicalize().unwrap_or(path);
         let canonical_str = canonical.to_string_lossy().to_string();
         Store::update(|store| {
@@ -88,6 +124,10 @@ fn main() {
 
     // --unpin
     if let Some(ref name) = cli.unpin {
+        if let Err(e) = validate_pin_name(name) {
+            eprintln!("error: {}", e);
+            std::process::exit(EXIT_ERROR);
+        }
         let mut removed = false;
         Store::update(|store| {
             removed = store.pins.remove(name).is_some();
@@ -96,6 +136,7 @@ fn main() {
             eprintln!("✓ unpinned @{}", name);
         } else {
             eprintln!("✗ no pin named @{}", name);
+            std::process::exit(EXIT_ERROR);
         }
         return;
     }
