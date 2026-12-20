@@ -102,14 +102,53 @@ impl Store {
     }
 
     pub fn load() -> Self {
-        let path = Self::data_path();
+        Self::load_from(&Self::data_path())
+    }
+
+    fn load_from(path: &Path) -> Self {
         if !path.exists() {
             return Self::default();
         }
-        fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
+        let raw = match fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                let backup = Self::backup_corrupt(path);
+                eprintln!(
+                    "warning: could not read {}: {}{}",
+                    path.display(),
+                    e,
+                    backup
+                        .map(|b| format!(" (backup: {})", b.display()))
+                        .unwrap_or_default()
+                );
+                return Self::default();
+            }
+        };
+        match serde_json::from_str(&raw) {
+            Ok(store) => store,
+            Err(e) => {
+                let backup = Self::backup_corrupt(path);
+                eprintln!(
+                    "warning: ignoring corrupt {}: {}{}",
+                    path.display(),
+                    e,
+                    backup
+                        .map(|b| format!(" (backup: {})", b.display()))
+                        .unwrap_or_default()
+                );
+                Self::default()
+            }
+        }
+    }
+
+    fn backup_corrupt(path: &Path) -> Option<PathBuf> {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
+            .as_secs();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("data.json");
+        let backup = path.with_file_name(format!("{}.corrupt.{}", name, ts));
+        fs::copy(path, &backup).ok().map(|_| backup)
     }
 
     #[allow(dead_code)]
