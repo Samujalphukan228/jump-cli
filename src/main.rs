@@ -108,6 +108,25 @@ fn main() {
         }
     }
 
+    // --clean
+    if cli.clean {
+        let mut removed_history = 0usize;
+        let mut removed_pins = 0usize;
+        Store::update(|s| {
+            let (h, p) = s.prune();
+            removed_history = h;
+            removed_pins = p;
+        });
+        eprintln!(
+            "✓ pruned {} stale history entr{} and {} stale pin{}",
+            removed_history,
+            if removed_history == 1 { "y" } else { "ies" },
+            removed_pins,
+            if removed_pins == 1 { "" } else { "s" }
+        );
+        return;
+    }
+
     // Direct path support: `jump ./foo`, `jump ../bar`, `jump ~/code`, `jump src`
     if let Some(ref q) = cli.query {
         if let Some(target) = crate::utils::resolve_path_query(q) {

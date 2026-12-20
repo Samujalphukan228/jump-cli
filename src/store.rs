@@ -239,6 +239,23 @@ impl Store {
         let _ = store.write_atomic(&path);
     }
 
+    /// Drop history entries, pins, and previous directory that no longer exist.
+    pub fn prune(&mut self) -> (usize, usize) {
+        let before_history = self.frecency.len();
+        self.frecency.retain(|path, _| Path::new(path).is_dir());
+        let before_pins = self.pins.len();
+        self.pins.retain(|_, path| Path::new(path).is_dir());
+        if self
+            .prev
+            .as_deref()
+            .map(|p| !Path::new(p).is_dir())
+            .unwrap_or(false)
+        {
+            self.prev = None;
+        }
+        (before_history - self.frecency.len(), before_pins - self.pins.len())
+    }
+
     pub fn record_visit(&mut self, path: &str) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)

@@ -38,6 +38,10 @@ pub struct Cli {
     #[arg(long)]
     pub list: bool,
 
+    /// Remove history entries and pins for directories that no longer exist
+    #[arg(long)]
+    pub clean: bool,
+
     #[arg(long, num_args = 1..=2, value_names = ["NAME", "PATH"])]
     pub pin: Option<Vec<String>>,
 
