@@ -5,10 +5,7 @@
 [![version](https://img.shields.io/badge/version-0.4.0-lightgrey?style=flat-square)](https://github.com/Samujalphukan228/jump-cli/releases)
 [![license](https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square)](LICENSE)
 
-Two tools, one binary:
-
-- **`jump`** — fuzzy directory search with a live TUI
-- **`exp`** — terminal file explorer with preview, copy/paste, and mouse support
+**`jump`** — fuzzy directory search with a live TUI
 
 ```bash
 curl -sSf https://raw.githubusercontent.com/Samujalphukan228/jump-cli/master/install.sh | sh
@@ -53,24 +50,6 @@ curl -sSf https://raw.githubusercontent.com/Samujalphukan228/jump-cli/master/ins
 source ~/.bashrc
 ```
 
-**Optional preview tools:**
-
-| Tool | Purpose |
-|------|---------|
-| `chafa` | Better image previews |
-| `ffmpeg` | Video thumbnails and audio metadata |
-
-```bash
-# Arch
-sudo pacman -S chafa ffmpeg
-# Debian/Ubuntu
-sudo apt install chafa ffmpeg
-# macOS
-brew install chafa ffmpeg
-```
-
-**Terminal font:** A [Nerd Font](https://www.nerdfonts.com/) improves file icons in `exp`. ASCII fallbacks work without it.
-
 ---
 
 ## jump — directory search
@@ -104,7 +83,6 @@ jump --list                  # history + pins dashboard
 | `--all` | off | Skip local-first search |
 | `--respect-gitignore` | off | Skip gitignored directories |
 | `--list` | — | Open history and pins dashboard |
-| `--explore` / `-e` | — | Open file explorer |
 | `--pin <name> [path]` | — | Pin a directory |
 | `--unpin <name>` | — | Remove a pin |
 
@@ -134,71 +112,6 @@ Results are ranked: exact → prefix → contains → fuzzy. Frecency breaks tie
 
 ---
 
-## exp — file explorer
-
-```bash
-exp              # current directory
-exp ~/code       # any path
-exp /run/media   # external drives
-```
-
-Press `c` in the explorer to `cd` into the selected folder and exit.
-
-### Navigation
-
-| Key | Action |
-|-----|--------|
-| `j`/`k` or `↑`/`↓` | Move |
-| `Enter` / `l` / `→` | Open file or folder |
-| `h` / `←` / `Backspace` | Parent directory |
-| `..` row | Go up |
-| `~` | Home |
-| `g` / `Home` | First item |
-| `G` / `End` | Last item |
-
-### Files
-
-| Key | Action |
-|-----|--------|
-| `n` / `N` | New file / folder |
-| `r` | Rename |
-| `d` / `Delete` | Delete (confirm) |
-| `y` | Yank (copy) |
-| `p` | Paste |
-| `x` | Cut |
-| `P` | Paste-move |
-| `I` | Import to `~/Downloads` |
-| `X` | Toggle executable (Unix) |
-
-### View
-
-| Key | Action |
-|-----|--------|
-| `v` | Toggle preview panel |
-| `/` | Live filter |
-| `\` | Clear filter |
-| `.` | Toggle hidden files |
-| `s` | Cycle sort (name/size/modified/type) |
-| `o` | Open with menu |
-| `m` / `M` | Jump to drive / list drives |
-
-### Exit
-
-| Key | Action |
-|-----|--------|
-| `c` | cd here and exit |
-| `q` / `Esc` | Quit |
-
-### Explorer mouse
-
-| Action | Result |
-|--------|--------|
-| Scroll | Move selection |
-| Click | Select |
-| Double-click | Open file or folder |
-
----
-
 ## How search works
 
 1. **Local first** — searches near your cwd, then home (unless `--all`)
@@ -215,11 +128,10 @@ Data is stored in `~/.local/share/jump/data.json`.
 ```
 jump-cli/
 ├── install.sh      # installer + uninstaller
-├── jump.sh         # shell wrapper (jump + exp functions)
+├── jump.sh         # shell wrapper (jump function)
 ├── src/
 │   ├── main.rs     # CLI entry
-│   ├── search/     # directory search
-│   ├── explorer/   # file manager TUI
+│   ├── search.rs   # directory search
 │   └── ui/         # jump TUI + shared chrome
 └── LICENSE
 ```

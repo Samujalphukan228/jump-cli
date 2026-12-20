@@ -1,5 +1,5 @@
 # jump shell wrapper — v0.4.0
-# Directory jumper + file explorer
+# Directory jumper
 # Installed into ~/.bashrc or ~/.zshrc by install.sh
 
 JUMP_BIN="${JUMP_BIN:-$HOME/.local/bin/jump-bin}"
@@ -29,10 +29,6 @@ function jump() {
         return $?
     fi
     _jump_cd "$@"
-}
-
-function exp() {
-    _jump_cd --explore "${1:-.}"
 }
 
 # end jump shell wrapper

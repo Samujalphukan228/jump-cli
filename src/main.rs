@@ -3,7 +3,6 @@
 mod app;
 mod cli;
 mod config;
-mod explorer;
 mod filter;
 mod search;
 mod store;
@@ -11,7 +10,6 @@ mod ui;
 mod utils;
 
 use crate::cli::Cli;
-use crate::explorer::run_explorer;
 use crate::store::Store;
 use crate::ui::dashboard::run_list_dashboard;
 use crate::ui::tui::run_tui;
@@ -39,29 +37,6 @@ fn emit_target(target: &PathBuf, output: &Option<PathBuf>, store: &mut Store) {
 fn main() {
     let cli = Cli::parse();
     let mut store = Store::load();
-
-    // --explore
-    if cli.explore {
-        let start = cli
-            .query
-            .as_ref()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::current_dir().expect("Could not get cwd"));
-        let start = start.canonicalize().unwrap_or(start);
-        match run_explorer(&start) {
-            Ok(Some(target)) => {
-                emit_target(&target, &cli.output, &mut store);
-            }
-            Ok(None) => {
-                eprintln!("cancelled.");
-            }
-            Err(e) => {
-                eprintln!("error: {}", e);
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
 
     // --list
     if cli.list {

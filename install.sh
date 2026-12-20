@@ -157,15 +157,6 @@ build_binary() {
     [ -f "$JUMP_SH" ] || fetch_jump_sh || die "could not fetch jump.sh"
 }
 
-check_optional_deps() {
-    command -v chafa >/dev/null 2>&1 \
-        && success "chafa found (better image previews)" \
-        || warn "chafa not found — optional, improves image preview"
-    command -v ffmpeg >/dev/null 2>&1 \
-        && success "ffmpeg found (video/audio previews)" \
-        || warn "ffmpeg not found — optional, enables video/audio metadata"
-}
-
 install_wrapper() {
     RC=$(detect_shell_rc)
     touch "$RC"
@@ -175,7 +166,7 @@ install_wrapper() {
     printf '\n' >> "$RC"
     cat "$JUMP_SH" >> "$RC"
     rm -f "$JUMP_SH" 2>/dev/null || true
-    success "added jump and exp to $RC"
+    success "added jump to $RC"
 }
 
 ensure_path() {
@@ -194,7 +185,7 @@ ensure_path() {
 print_header() {
     printf '\n'
     printf '  jump-cli v%s\n' "$VERSION"
-    printf '  directory jumper + file explorer\n'
+    printf '  directory jumper\n'
     printf '\n'
 }
 
@@ -217,7 +208,6 @@ else
     build_binary
 fi
 
-check_optional_deps
 install_wrapper
 ensure_path
 
@@ -230,7 +220,6 @@ printf '\n'
 printf '  try:\n'
 printf '    jump src\n'
 printf '    jump\n'
-printf '    exp\n'
 printf '\n'
 printf '  force source build: sh install.sh --build\n'
 printf '  uninstall: sh install.sh --uninstall\n'
