@@ -167,6 +167,7 @@ pub fn run_tui(
     roots: Vec<PathBuf>,
     local_opts: SearchOptions,
     global_opts: SearchOptions,
+    initial_local: bool,
     store: &Store,
 ) -> std::io::Result<Option<PathBuf>> {
     let mut terminal = tui_init()?;
@@ -180,6 +181,7 @@ pub fn run_tui(
         initial_query.as_deref().unwrap_or(""),
         store.pins.clone(),
         store.frecency.clone(),
+        initial_local,
     );
 
     let slot: Arc<Mutex<Option<SearchResults>>> = Arc::new(Mutex::new(None));
@@ -188,11 +190,15 @@ pub fn run_tui(
     if !app.input.is_empty() {
         app.results.searching = true;
         let g = gc.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut spawn_local = local_opts.clone();
+        if !app.local_enabled {
+            spawn_local.max_depth = 0;
+        }
         spawn_search(
             app.input.clone(),
             roots.clone(),
             cwd.clone(),
-            local_opts.clone(),
+            spawn_local,
             global_opts.clone(),
             store.frecency.clone(),
             Arc::clone(&slot),
@@ -229,11 +235,15 @@ pub fn run_tui(
             } else {
                 app.results.searching = true;
                 let g = gc.fetch_add(1, Ordering::SeqCst) + 1;
+                let mut spawn_local = local_opts.clone();
+                if !app.local_enabled {
+                    spawn_local.max_depth = 0;
+                }
                 spawn_search(
                     app.input.clone(),
                     roots.clone(),
                     cwd.clone(),
-                    local_opts.clone(),
+                    spawn_local,
                     global_opts.clone(),
                     store.frecency.clone(),
                     Arc::clone(&slot),
@@ -349,6 +359,21 @@ pub fn run_tui(
                     KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         let msg = toggle_pin(&mut app);
                         app.status = Some(msg);
+                    }
+                    KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        app.local_enabled = !app.local_enabled;
+                        app.selected = 0;
+                        app.scroll_offset = 0;
+                        app.status = Some(
+                            if app.local_enabled {
+                                "scope: local + global"
+                            } else {
+                                "scope: global only"
+                            }
+                            .to_string(),
+                        );
+                        pending = true;
+                        last_key = Instant::now();
                     }
                     _ => {}
                 }

@@ -39,7 +39,7 @@ pub fn draw_matches_panel(f: &mut Frame, app: &mut App, area: Rect) -> Rect {
     let tick = app.results.tick;
     let matches: Vec<PathBuf> = app.results.matches.clone();
 
-    let right_label = if searching && matches.is_empty() {
+    let base_label = if searching && matches.is_empty() {
         format!("{} scanning", spinner(tick))
     } else if matches.is_empty() && !query.is_empty() {
         "no matches".to_string()
@@ -60,6 +60,12 @@ pub fn draw_matches_panel(f: &mut Frame, app: &mut App, area: Rect) -> Rect {
             format!("{} results{}", total, ind)
         }
     };
+    let scope = if app.local_enabled {
+        "local+global"
+    } else {
+        "global only"
+    };
+    let right_label = format!("{} · {}", base_label, scope);
 
     let head = Rect::new(area.x, area.y, area.width, 1);
     let body = Rect::new(area.x, area.y + 1, area.width, area.height.saturating_sub(1));
@@ -118,9 +124,9 @@ pub fn draw_matches_panel(f: &mut Frame, app: &mut App, area: Rect) -> Rect {
             };
 
             let scope = if is_local {
-                Span::styled("near ", Style::default().fg(TEXT_DIM).bg(bg))
+                Span::styled("local ", Style::default().fg(TEXT_DIM).bg(bg))
             } else {
-                Span::styled("     ", Style::default().bg(bg))
+                Span::styled("global", Style::default().fg(GHOST).bg(bg))
             };
 
             ListItem::new(Line::from(vec![
@@ -333,6 +339,7 @@ pub fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             Hint { key: "↑↓", label: "move" },
             Hint { key: "⏎", label: "jump" },
             Hint { key: "^t", label: "pin" },
+            Hint { key: "^g", label: "scope" },
             Hint { key: "^u", label: "clear" },
             Hint { key: "esc", label: "close" },
         ],

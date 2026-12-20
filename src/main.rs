@@ -171,11 +171,7 @@ fn main() {
         vec![dirs::home_dir().expect("No home directory")]
     };
 
-    let local_depth = if cli.all {
-        0
-    } else {
-        cli.local_depth.or(file_cfg.local_depth).unwrap_or(4)
-    };
+    let local_depth = cli.local_depth.or(file_cfg.local_depth).unwrap_or(4);
     let depth = cli.depth.or(file_cfg.depth).unwrap_or(6);
     let respect_gitignore = cli.respect_gitignore || file_cfg.respect_gitignore.unwrap_or(false);
     let hidden = cli.hidden || file_cfg.hidden.unwrap_or(false);
@@ -193,7 +189,14 @@ fn main() {
         skip_dirs,
     };
 
-    let target = match run_tui(cli.query, roots, local_opts, global_opts, &store) {
+    let target = match run_tui(
+        cli.query,
+        roots,
+        local_opts,
+        global_opts,
+        !cli.all,
+        &store,
+    ) {
         Ok(Some(p)) => p,
         Ok(None) => {
             eprintln!("cancelled.");

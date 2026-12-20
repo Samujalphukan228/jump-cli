@@ -25,6 +25,7 @@ pub struct App {
     pub frecency: HashMap<String, VisitStats>,
     pub layout: JumpLayout,
     pub status: Option<String>,
+    pub local_enabled: bool,
 }
 
 impl App {
@@ -32,6 +33,7 @@ impl App {
         initial_query: &str,
         pins: HashMap<String, String>,
         frecency: HashMap<String, VisitStats>,
+        local_enabled: bool,
     ) -> Self {
         Self {
             input: initial_query.to_string(),
@@ -43,6 +45,7 @@ impl App {
             frecency,
             layout: JumpLayout::default(),
             status: None,
+            local_enabled,
         }
     }
 
