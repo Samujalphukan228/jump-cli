@@ -1,6 +1,9 @@
 // src/config.rs
 
 use ratatui::style::Color;
+use serde::Deserialize;
+use std::fs;
+use std::path::PathBuf;
 
 // ── VOID design system — #121212 / #FAFAFA monochrome ───────────────────────
 
@@ -35,3 +38,66 @@ pub const SKIP_DIRS: &[&str] = &[
     ".terraform", ".serverless", "__MACOSX", ".debug", ".profile",
     ".docker", ".kube", "snap", ".snap",
 ];
+
+/// User configuration loaded from `~/.config/jump/config.toml`.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct FileConfig {
+    /// Extra/search roots. When empty, `$HOME` (or --root) is used.
+    pub roots: Vec<PathBuf>,
+    /// Additional directory names/globs to skip.
+    pub skip_dirs: Vec<String>,
+    /// Disable the built-in skip list and use only `skip_dirs`.
+    pub no_default_skips: bool,
+    pub local_depth: Option<usize>,
+    pub depth: Option<usize>,
+    pub respect_gitignore: Option<bool>,
+    pub hidden: Option<bool>,
+}
+
+pub fn config_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| {
+            dirs::home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".config")
+        })
+        .join("jump")
+        .join("config.toml")
+}
+
+pub fn load_file_config() -> FileConfig {
+    let path = config_path();
+    if !path.exists() {
+        return FileConfig::default();
+    }
+    match fs::read_to_string(&path) {
+        Ok(raw) => match toml::from_str::<FileConfig>(&raw) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                eprintln!("warning: ignoring invalid {}: {}", path.display(), e);
+                FileConfig::default()
+            }
+        },
+        Err(e) => {
+            eprintln!("warning: could not read {}: {}", path.display(), e);
+            FileConfig::default()
+        }
+    }
+}
+
+/// Build the effective skip list from built-ins plus user configuration.
+pub fn effective_skip_dirs(cfg: &FileConfig) -> Vec<String> {
+    let mut list: Vec<String> = if cfg.no_default_skips {
+        Vec::new()
+    } else {
+        SKIP_DIRS.iter().map(|s| s.to_string()).collect()
+    };
+    for item in &cfg.skip_dirs {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() && !list.iter().any(|s| s == trimmed) {
+            list.push(trimmed.to_string());
+        }
+    }
+    list
+}

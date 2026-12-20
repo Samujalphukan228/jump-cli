@@ -1,28 +1,52 @@
 // src/filter.rs
 
-use crate::config::SKIP_DIRS;
 use std::path::Path;
 
-pub fn should_skip_dir(name: &str, include_hidden: bool) -> bool {
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    // Simple case-insensitive wildcard matcher supporting `*` and `?`.
+    let p: Vec<char> = pattern.to_lowercase().chars().collect();
+    let t: Vec<char> = text.to_lowercase().chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star, mut match_pos) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            match_pos = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            match_pos += 1;
+            ti = match_pos;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+pub fn should_skip_dir(name: &str, include_hidden: bool, skip_patterns: &[String]) -> bool {
     if name.starts_with('.') && !include_hidden {
         return true;
     }
     let name_lower = name.to_lowercase();
-    for pattern in SKIP_DIRS {
-        let p = pattern.to_lowercase();
-        if p.starts_with('*') {
-            if name_lower.ends_with(p.trim_start_matches('*')) {
-                return true;
-            }
-        } else if p.starts_with('.') {
-            if name == *pattern {
-                return true;
-            }
-        } else if name_lower == p {
-            return true;
+    skip_patterns.iter().any(|pattern| {
+        let pattern = pattern.trim();
+        if pattern.is_empty() {
+            false
+        } else if pattern.contains('*') || pattern.contains('?') {
+            glob_match(pattern, &name_lower)
+        } else if pattern.starts_with('.') {
+            name_lower == pattern.to_lowercase()
+        } else {
+            name_lower == pattern.to_lowercase()
         }
-    }
-    false
+    })
 }
 
 pub fn is_build_artifact(path: &Path, name: &str) -> bool {

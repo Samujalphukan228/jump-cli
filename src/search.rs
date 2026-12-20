@@ -137,35 +137,31 @@ pub fn parse_query(query: &str) -> QueryParts {
     }
 }
 
+/// Options controlling a directory search traversal.
+#[derive(Debug, Clone)]
+pub struct SearchOptions {
+    pub max_depth: usize,
+    pub respect_gitignore: bool,
+    pub hidden: bool,
+    pub skip_dirs: Vec<String>,
+}
+
 /// Search directories, aborting promptly when `cancel` returns true.
 pub fn search_with_cancel(
     root: &PathBuf,
     query: &str,
-    max_depth: usize,
-    respect_gitignore: bool,
-    hidden: bool,
+    opts: &SearchOptions,
     frecency: &HashMap<String, VisitStats>,
     cancel: Option<&dyn Fn() -> bool>,
 ) -> Vec<PathBuf> {
-    search_inner(
-        root,
-        query,
-        max_depth,
-        respect_gitignore,
-        hidden,
-        frecency,
-        cancel,
-        None,
-    )
+    search_inner(root, query, opts, frecency, cancel, None)
 }
 
 /// Search directories and emit throttled partial snapshots while walking.
 pub fn search_streaming<F>(
     root: &PathBuf,
     query: &str,
-    max_depth: usize,
-    respect_gitignore: bool,
-    hidden: bool,
+    opts: &SearchOptions,
     frecency: &HashMap<String, VisitStats>,
     cancel: Option<&dyn Fn() -> bool>,
     mut on_progress: F,
@@ -173,28 +169,21 @@ pub fn search_streaming<F>(
 where
     F: FnMut(&[PathBuf]),
 {
-    search_inner(
-        root,
-        query,
-        max_depth,
-        respect_gitignore,
-        hidden,
-        frecency,
-        cancel,
-        Some(&mut on_progress),
-    )
+    search_inner(root, query, opts, frecency, cancel, Some(&mut on_progress))
 }
 
 fn search_inner(
     root: &PathBuf,
     query: &str,
-    max_depth: usize,
-    respect_gitignore: bool,
-    hidden: bool,
+    opts: &SearchOptions,
     frecency: &HashMap<String, VisitStats>,
     cancel: Option<&dyn Fn() -> bool>,
     mut progress: Option<&mut dyn FnMut(&[PathBuf])>,
 ) -> Vec<PathBuf> {
+    let max_depth = opts.max_depth;
+    let respect_gitignore = opts.respect_gitignore;
+    let hidden = opts.hidden;
+    let skip_dirs = opts.skip_dirs.clone();
     let parts = parse_query(query);
     if parts.name_query.is_empty() {
         return vec![];
@@ -215,6 +204,7 @@ fn search_inner(
         .parents(respect_gitignore)
         .require_git(false);
     let include_hidden = hidden;
+    let skip_patterns = skip_dirs;
 
     builder.filter_entry(move |e| {
         if e.depth() == 0 {
@@ -224,7 +214,7 @@ fn search_inner(
             return false;
         }
         let name = e.file_name().to_string_lossy();
-        if should_skip_dir(&name, include_hidden) {
+        if should_skip_dir(&name, include_hidden, &skip_patterns) {
             return false;
         }
         if is_build_artifact(e.path(), &name) {

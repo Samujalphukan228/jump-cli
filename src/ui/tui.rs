@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::app::{App, SearchResults};
-use crate::search::{merge_local_first, search_streaming, search_with_cancel};
+use crate::search::{merge_local_first, search_streaming, search_with_cancel, SearchOptions};
 use crate::store::{Store, VisitStats};
 use crate::ui::components::draw_jump_flash;
 use crate::ui::draw::draw;
@@ -19,10 +19,8 @@ fn spawn_search(
     query: String,
     root: PathBuf,
     cwd: PathBuf,
-    local_depth: usize,
-    depth: usize,
-    respect_gitignore: bool,
-    hidden: bool,
+    local_opts: SearchOptions,
+    global_opts: SearchOptions,
     frecency: HashMap<String, VisitStats>,
     tx: Arc<Mutex<Option<SearchResults>>>,
     gen: u64,
@@ -30,18 +28,10 @@ fn spawn_search(
 ) {
     thread::spawn(move || {
         let cancelled = || gc.load(Ordering::Relaxed) != gen;
-        let local = if cwd == root {
+        let local = if cwd == root || local_opts.max_depth == 0 {
             vec![]
         } else {
-            search_with_cancel(
-                &cwd,
-                &query,
-                local_depth,
-                respect_gitignore,
-                hidden,
-                &frecency,
-                Some(&cancelled),
-            )
+            search_with_cancel(&cwd, &query, &local_opts, &frecency, Some(&cancelled))
         };
         if cancelled() {
             return;
@@ -58,9 +48,7 @@ fn spawn_search(
         let global: Vec<PathBuf> = search_streaming(
             &root,
             &query,
-            depth,
-            respect_gitignore,
-            hidden,
+            &global_opts,
             &frecency,
             Some(&cancelled),
             |snapshot| {
@@ -120,10 +108,8 @@ fn resolve_selection(app: &App) -> Option<PathBuf> {
 pub fn run_tui(
     initial_query: Option<String>,
     root: PathBuf,
-    local_depth: usize,
-    depth: usize,
-    respect_gitignore: bool,
-    hidden: bool,
+    local_opts: SearchOptions,
+    global_opts: SearchOptions,
     store: &Store,
 ) -> std::io::Result<Option<PathBuf>> {
     let mut terminal = tui_init()?;
@@ -144,10 +130,8 @@ pub fn run_tui(
             app.input.clone(),
             root.clone(),
             cwd.clone(),
-            local_depth,
-            depth,
-            respect_gitignore,
-            hidden,
+            local_opts.clone(),
+            global_opts.clone(),
             store.frecency.clone(),
             Arc::clone(&slot),
             g,
@@ -187,10 +171,8 @@ pub fn run_tui(
                     app.input.clone(),
                     root.clone(),
                     cwd.clone(),
-                    local_depth,
-                    depth,
-                    respect_gitignore,
-                    hidden,
+                    local_opts.clone(),
+                    global_opts.clone(),
                     store.frecency.clone(),
                     Arc::clone(&slot),
                     g,

@@ -20,11 +20,13 @@ pub struct Cli {
     #[arg(short, long)]
     pub root: Option<PathBuf>,
 
-    #[arg(long, default_value = "4")]
-    pub local_depth: usize,
+    /// Search depth from the current directory (default: 4)
+    #[arg(long)]
+    pub local_depth: Option<usize>,
 
-    #[arg(long, default_value = "6")]
-    pub depth: usize,
+    /// Search depth from the search root (default: 6)
+    #[arg(long)]
+    pub depth: Option<usize>,
 
     #[arg(long)]
     pub all: bool,

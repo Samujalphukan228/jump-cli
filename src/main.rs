@@ -10,6 +10,7 @@ mod ui;
 mod utils;
 
 use crate::cli::Cli;
+use crate::search::SearchOptions;
 use crate::store::Store;
 use crate::ui::dashboard::run_list_dashboard;
 use crate::ui::tui::run_tui;
@@ -141,8 +142,11 @@ fn main() {
     }
 
     // Open TUI
+    let file_cfg = crate::config::load_file_config();
     let root = cli
         .root
+        .clone()
+        .or_else(|| file_cfg.roots.first().cloned())
         .unwrap_or_else(|| dirs::home_dir().expect("No home directory"));
 
     if !root.exists() {
@@ -150,17 +154,29 @@ fn main() {
         std::process::exit(1);
     }
 
-    let local_depth = if cli.all { 0 } else { cli.local_depth };
+    let local_depth = if cli.all {
+        0
+    } else {
+        cli.local_depth.or(file_cfg.local_depth).unwrap_or(4)
+    };
+    let depth = cli.depth.or(file_cfg.depth).unwrap_or(6);
+    let respect_gitignore = cli.respect_gitignore || file_cfg.respect_gitignore.unwrap_or(false);
+    let hidden = cli.hidden || file_cfg.hidden.unwrap_or(false);
+    let skip_dirs = crate::config::effective_skip_dirs(&file_cfg);
+    let local_opts = SearchOptions {
+        max_depth: local_depth,
+        respect_gitignore,
+        hidden,
+        skip_dirs: skip_dirs.clone(),
+    };
+    let global_opts = SearchOptions {
+        max_depth: depth,
+        respect_gitignore,
+        hidden,
+        skip_dirs,
+    };
 
-    let target = match run_tui(
-        cli.query,
-        root,
-        local_depth,
-        cli.depth,
-        cli.respect_gitignore,
-        cli.hidden,
-        &store,
-    ) {
+    let target = match run_tui(cli.query, root, local_opts, global_opts, &store) {
         Ok(Some(p)) => p,
         Ok(None) => {
             eprintln!("cancelled.");
