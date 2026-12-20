@@ -1,64 +1,101 @@
 // src/ui/tui.rs
 
-use crossterm::event::{self, Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    self, Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::app::{App, SearchResults};
-use crate::search::search;
+use crate::search::{merge_local_first, search_streaming, search_with_cancel, SearchOptions};
 use crate::store::{Store, VisitStats};
 use crate::ui::components::draw_jump_flash;
 use crate::ui::draw::draw;
 use crate::ui::helpers::{tui_init, tui_restore};
 
-fn spawn_search(
+struct SearchJob {
     query: String,
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     cwd: PathBuf,
-    local_depth: usize,
-    depth: usize,
-    respect_gitignore: bool,
+    local_opts: SearchOptions,
+    global_opts: SearchOptions,
     frecency: HashMap<String, VisitStats>,
     tx: Arc<Mutex<Option<SearchResults>>>,
     gen: u64,
-    gc: Arc<Mutex<u64>>,
-) {
+    gc: Arc<AtomicU64>,
+}
+
+fn spawn_search(job: SearchJob) {
+    let SearchJob {
+        query,
+        roots,
+        cwd,
+        local_opts,
+        global_opts,
+        frecency,
+        tx,
+        gen,
+        gc,
+    } = job;
     thread::spawn(move || {
-        let local = if cwd == root {
+        let cancelled = || gc.load(Ordering::Relaxed) != gen;
+        let cwd_is_root = roots.iter().any(|r| r == &cwd);
+        let local = if cwd_is_root || local_opts.max_depth == 0 {
             vec![]
         } else {
-            search(
-                &cwd,
-                &query,
-                local_depth,
-                respect_gitignore,
-                &frecency,
-            )
+            search_with_cancel(&cwd, &query, &local_opts, &frecency, Some(&cancelled))
         };
-        if *gc.lock().unwrap() != gen {
+        if cancelled() {
             return;
         }
+        let lc = local.len();
         *tx.lock().unwrap() = Some(SearchResults {
             query: query.clone(),
             matches: local.clone(),
-            local_count: local.len(),
+            local_count: lc,
             searching: true,
             tick: 2,
         });
         let ls: HashSet<PathBuf> = local.iter().cloned().collect();
-        let global: Vec<PathBuf> = search(&root, &query, depth, respect_gitignore, &frecency)
-            .into_iter()
-            .filter(|p| !ls.contains(p))
-            .collect();
-        if *gc.lock().unwrap() != gen {
+        let mut accumulated: Vec<PathBuf> = Vec::new();
+        for root in &roots {
+            if cancelled() {
+                return;
+            }
+            let root_results = search_streaming(
+                root,
+                &query,
+                &global_opts,
+                &frecency,
+                Some(&cancelled),
+                |snapshot| {
+                    if cancelled() {
+                        return;
+                    }
+                    let mut combined = accumulated.clone();
+                    combined.extend(snapshot.iter().filter(|p| !ls.contains(*p)).cloned());
+                    let all = merge_local_first(local.clone(), combined, &query, &frecency);
+                    if let Ok(mut guard) = tx.lock() {
+                        *guard = Some(SearchResults {
+                            query: query.clone(),
+                            matches: all,
+                            local_count: lc,
+                            searching: true,
+                            tick: 2,
+                        });
+                    }
+                },
+            );
+            accumulated.extend(root_results.into_iter().filter(|p| !ls.contains(p)));
+        }
+        if cancelled() {
             return;
         }
-        let lc = local.len();
-        let mut all = local;
-        all.extend(global);
+        let all = merge_local_first(local, accumulated, &query, &frecency);
         *tx.lock().unwrap() = Some(SearchResults {
             query,
             matches: all,
@@ -69,16 +106,80 @@ fn spawn_search(
     });
 }
 
+fn sanitize_pin_name(path: &std::path::Path) -> String {
+    let base = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("dir")
+        .to_lowercase();
+    let mut out = String::new();
+    for ch in base.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "dir".to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn toggle_pin(app: &mut App) -> String {
+    let target = match resolve_selection(app) {
+        Some(p) => p.canonicalize().unwrap_or(p),
+        None => return "nothing selected to pin".to_string(),
+    };
+    let existing = app.pins.iter().find_map(|(name, path)| {
+        let p = PathBuf::from(path);
+        let same = p == target || p.canonicalize().ok() == Some(target.clone());
+        if same {
+            Some(name.clone())
+        } else {
+            None
+        }
+    });
+    if let Some(name) = existing {
+        Store::update(|disk| {
+            disk.pins.remove(&name);
+        });
+        app.pins = Store::load().pins;
+        return format!("unpinned @{}", name);
+    }
+    let base = sanitize_pin_name(&target);
+    let mut name = base.clone();
+    let mut suffix = 2;
+    while app.pins.contains_key(&name) {
+        name = format!("{}-{}", base, suffix);
+        suffix += 1;
+    }
+    let canonical = target.to_string_lossy().to_string();
+    let pin_name = name.clone();
+    Store::update(|disk| {
+        disk.pins.insert(pin_name.clone(), canonical.clone());
+    });
+    app.pins = Store::load().pins;
+    format!("pinned @{}", name)
+}
+
 fn resolve_selection(app: &App) -> Option<PathBuf> {
-    let pin_view = !app.input.is_empty()
-        && app.results.matches.is_empty()
-        && !app.matching_pins().is_empty();
-    let pin_only =
-        app.input.is_empty() && !app.pins.is_empty() && app.results.matches.is_empty();
+    if app.is_pin_mode() {
+        let pins = app.matching_pins();
+        return pins
+            .get(app.selected)
+            .map(|(_, path)| PathBuf::from(path.as_str()))
+            .filter(|p| p.exists());
+    }
+    let pin_view =
+        !app.input.is_empty() && app.results.matches.is_empty() && !app.matching_pins().is_empty();
+    let pin_only = app.input.is_empty() && !app.pins.is_empty() && app.results.matches.is_empty();
     if pin_view || pin_only {
         let pins = app.matching_pins();
         pins.get(app.selected)
-            .map(|(_, path)| PathBuf::from(*path))
+            .map(|(_, path)| PathBuf::from(path.as_str()))
             .filter(|p| p.exists())
     } else {
         app.selected_path().cloned()
@@ -87,42 +188,43 @@ fn resolve_selection(app: &App) -> Option<PathBuf> {
 
 pub fn run_tui(
     initial_query: Option<String>,
-    root: PathBuf,
-    local_depth: usize,
-    depth: usize,
-    respect_gitignore: bool,
+    roots: Vec<PathBuf>,
+    local_opts: SearchOptions,
+    global_opts: SearchOptions,
+    initial_local: bool,
     store: &Store,
 ) -> std::io::Result<Option<PathBuf>> {
     let mut terminal = tui_init()?;
-    let cwd = std::env::current_dir().unwrap_or_else(|_| root.clone());
+    let cwd = std::env::current_dir()
+        .unwrap_or_else(|_| roots.first().cloned().unwrap_or_else(|| PathBuf::from(".")));
     let mut app = App::new(
         initial_query.as_deref().unwrap_or(""),
         store.pins.clone(),
         store.frecency.clone(),
+        initial_local,
     );
 
     let slot: Arc<Mutex<Option<SearchResults>>> = Arc::new(Mutex::new(None));
-    let gc: Arc<Mutex<u64>> = Arc::new(Mutex::new(0));
+    let gc: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
 
-    if !app.input.is_empty() {
+    if !app.input.is_empty() && !app.is_pin_mode() {
         app.results.searching = true;
-        let g = {
-            let mut c = gc.lock().unwrap();
-            *c += 1;
-            *c
-        };
-        spawn_search(
-            app.input.clone(),
-            root.clone(),
-            cwd.clone(),
-            local_depth,
-            depth,
-            respect_gitignore,
-            store.frecency.clone(),
-            Arc::clone(&slot),
-            g,
-            Arc::clone(&gc),
-        );
+        let g = gc.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut spawn_local = local_opts.clone();
+        if !app.local_enabled {
+            spawn_local.max_depth = 0;
+        }
+        spawn_search(SearchJob {
+            query: app.input.clone(),
+            roots: roots.clone(),
+            cwd: cwd.clone(),
+            local_opts: spawn_local,
+            global_opts: global_opts.clone(),
+            frecency: store.frecency.clone(),
+            tx: Arc::clone(&slot),
+            gen: g,
+            gc: Arc::clone(&gc),
+        });
     }
 
     let mut last_key = Instant::now();
@@ -148,27 +250,26 @@ pub fn run_tui(
 
         if pending && last_key.elapsed() >= debounce {
             pending = false;
-            if app.input.is_empty() {
+            if app.input.is_empty() || app.is_pin_mode() {
                 app.results = SearchResults::default();
             } else {
                 app.results.searching = true;
-                let g = {
-                    let mut c = gc.lock().unwrap();
-                    *c += 1;
-                    *c
-                };
-                spawn_search(
-                    app.input.clone(),
-                    root.clone(),
-                    cwd.clone(),
-                    local_depth,
-                    depth,
-                    respect_gitignore,
-                    store.frecency.clone(),
-                    Arc::clone(&slot),
-                    g,
-                    Arc::clone(&gc),
-                );
+                let g = gc.fetch_add(1, Ordering::SeqCst) + 1;
+                let mut spawn_local = local_opts.clone();
+                if !app.local_enabled {
+                    spawn_local.max_depth = 0;
+                }
+                spawn_search(SearchJob {
+                    query: app.input.clone(),
+                    roots: roots.clone(),
+                    cwd: cwd.clone(),
+                    local_opts: spawn_local,
+                    global_opts: global_opts.clone(),
+                    frecency: store.frecency.clone(),
+                    tx: Arc::clone(&slot),
+                    gen: g,
+                    gc: Arc::clone(&gc),
+                });
             }
         }
 
@@ -181,78 +282,122 @@ pub fn run_tui(
                         break Some(target);
                     }
                 }
-                Event::Key(key) => match key.code {
-                    KeyCode::Esc => break None,
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        break None
-                    }
-
-                    KeyCode::Enter => {
-                        if let Some(t) = resolve_selection(&app) {
-                            terminal.draw(|f| draw_jump_flash(f, &t))?;
-                            std::thread::sleep(Duration::from_millis(150));
-                            break Some(t);
+                Event::Key(key) => {
+                    app.status = None;
+                    match key.code {
+                        KeyCode::Esc => break None,
+                        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            break None
                         }
-                    }
 
-                    KeyCode::Up => app.move_up(),
-                    KeyCode::Down => app.move_down(),
-                    KeyCode::PageUp => app.page_up(10),
-                    KeyCode::PageDown => app.page_down(10),
-                    KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.move_up()
-                    }
-                    KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.move_down()
-                    }
-                    KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.move_down()
-                    }
-                    KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.move_up()
-                    }
+                        KeyCode::Enter => {
+                            if let Some(t) = resolve_selection(&app) {
+                                terminal.draw(|f| draw_jump_flash(f, &t))?;
+                                std::thread::sleep(Duration::from_millis(150));
+                                break Some(t);
+                            }
+                        }
 
-                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.clear_input();
-                        pending = true;
-                        last_key = Instant::now();
-                    }
-                    KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.delete_word();
-                        pending = true;
-                        last_key = Instant::now();
-                    }
-                    KeyCode::Backspace => {
-                        app.backspace();
-                        pending = true;
-                        last_key = Instant::now();
-                    }
-                    KeyCode::Delete => {
-                        app.delete_char();
-                        pending = true;
-                        last_key = Instant::now();
-                    }
-                    KeyCode::Left => app.cursor_left(),
-                    KeyCode::Right => app.cursor_right(),
-                    KeyCode::Home => app.cursor = 0,
-                    KeyCode::End => app.cursor = app.input.len(),
-                    KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.cursor = 0
-                    }
-                    KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.cursor = app.input.len()
-                    }
+                        KeyCode::Up => app.move_up(),
+                        KeyCode::Down => app.move_down(),
+                        KeyCode::PageUp => app.page_up(10),
+                        KeyCode::PageDown => app.page_down(10),
+                        KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.move_up()
+                        }
+                        KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.move_down()
+                        }
+                        KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.move_down()
+                        }
+                        KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.move_up()
+                        }
 
-                    KeyCode::Char(c)
-                        if key.modifiers == KeyModifiers::NONE
-                            || key.modifiers == KeyModifiers::SHIFT =>
-                    {
-                        app.insert_char(c);
-                        pending = true;
-                        last_key = Instant::now();
+                        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.clear_input();
+                            pending = true;
+                            last_key = Instant::now();
+                        }
+                        KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.delete_word();
+                            pending = true;
+                            last_key = Instant::now();
+                        }
+                        KeyCode::Backspace => {
+                            app.backspace();
+                            pending = true;
+                            last_key = Instant::now();
+                        }
+                        KeyCode::Delete if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.delete_word_forward();
+                            pending = true;
+                            last_key = Instant::now();
+                        }
+                        KeyCode::Delete => {
+                            app.delete_char();
+                            pending = true;
+                            last_key = Instant::now();
+                        }
+                        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::ALT) => {
+                            app.delete_word_forward();
+                            pending = true;
+                            last_key = Instant::now();
+                        }
+                        KeyCode::Left if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.cursor_word_left()
+                        }
+                        KeyCode::Right if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.cursor_word_right()
+                        }
+                        KeyCode::Tab => {
+                            if app.complete_selected() {
+                                pending = true;
+                                last_key = Instant::now();
+                            }
+                        }
+                        KeyCode::Left => app.cursor_left(),
+                        KeyCode::Right => app.cursor_right(),
+                        KeyCode::Home => app.cursor = 0,
+                        KeyCode::End => app.cursor = app.input.len(),
+                        KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.cursor = 0
+                        }
+                        KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.cursor = app.input.len()
+                        }
+
+                        KeyCode::Char(c)
+                            if key.modifiers == KeyModifiers::NONE
+                                || key.modifiers == KeyModifiers::SHIFT =>
+                        {
+                            app.insert_char(c);
+                            pending = true;
+                            last_key = Instant::now();
+                        }
+                        KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            let msg = toggle_pin(&mut app);
+                            app.status = Some(msg);
+                        }
+                        KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.local_enabled = !app.local_enabled;
+                            app.selected = 0;
+                            app.scroll_offset = 0;
+                            app.status = Some(
+                                if app.local_enabled {
+                                    "scope: local + global"
+                                } else {
+                                    "scope: global only"
+                                }
+                                .to_string(),
+                            );
+                            pending = true;
+                            last_key = Instant::now();
+                        }
+                        _ => {}
                     }
-                    _ => {}
-                },
+                }
                 _ => {}
             }
         }
@@ -271,11 +416,10 @@ fn handle_mouse(
         MouseEventKind::ScrollUp => app.move_up(),
         MouseEventKind::ScrollDown => app.move_down(),
         MouseEventKind::Down(MouseButton::Left) => {
-            if let Some(pos) = app.layout.cursor_at_search_click(
-                mouse.column,
-                mouse.row,
-                app.input.len(),
-            ) {
+            if let Some(pos) =
+                app.layout
+                    .cursor_at_search_click(mouse.column, mouse.row, app.input.len())
+            {
                 app.cursor = pos;
                 return None;
             }
@@ -283,8 +427,9 @@ fn handle_mouse(
                 .layout
                 .row_at(mouse.column, mouse.row, app.scroll_offset)
             {
-                let count = if app.results.matches.is_empty()
-                    && (!app.matching_pins().is_empty() || app.input.is_empty())
+                let count = if app.is_pin_mode()
+                    || (app.results.matches.is_empty()
+                        && (!app.matching_pins().is_empty() || app.input.is_empty()))
                 {
                     app.matching_pins().len()
                 } else {

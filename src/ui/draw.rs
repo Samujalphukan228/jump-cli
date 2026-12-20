@@ -32,7 +32,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         .map(|p| crate::utils::shorten_path(&p))
         .unwrap_or_else(|| "~".to_string());
 
-    draw_brand_bar(f, chunks[0], "JUMP", &cwd, Some("v0.4.0"));
+    draw_brand_bar(f, chunks[0], "JUMP", &cwd, Some("v0.5.0"));
     draw_rule(f, chunks[1]);
     app.layout.search = chunks[2];
     app.layout.search_text_x = chunks[2].x + 5;
@@ -43,7 +43,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let has_pins = !pins.is_empty();
     let has_matches = !app.results.matches.is_empty();
 
-    if !has_matches && has_pins {
+    if app.is_pin_mode() || (!has_matches && has_pins) {
         app.layout.list = draw_pins_full(f, app, chunks[4], &pins);
     } else if has_pins && has_matches {
         let split = Layout::default()

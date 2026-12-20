@@ -7,15 +7,14 @@ use ratatui::{
     widgets::{List, ListItem, ListState, Paragraph},
     Frame,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::app::App;
 use crate::config::*;
 use crate::search::match_rank;
 use crate::ui::chrome::{
-    draw_card_frame, draw_command_field, draw_empty_state, draw_hint_bar,
-    draw_jump_success, draw_scroll_track, draw_section_head, idx_span, rail_span,
-    spinner, Hint,
+    draw_card_frame, draw_command_field, draw_empty_state, draw_hint_bar, draw_jump_success,
+    draw_scroll_track, draw_section_head, idx_span, rail_span, spinner, Hint,
 };
 use crate::utils::{rank_badge, shorten_path};
 
@@ -27,8 +26,7 @@ pub fn draw_search_bar(f: &mut Frame, app: &App, area: Rect) {
         &app.input,
         app.cursor,
         "where do you want to go?",
-        app.results.searching,
-        app.results.tick,
+        app.results.searching.then_some(app.results.tick),
     );
 }
 
@@ -39,7 +37,7 @@ pub fn draw_matches_panel(f: &mut Frame, app: &mut App, area: Rect) -> Rect {
     let tick = app.results.tick;
     let matches: Vec<PathBuf> = app.results.matches.clone();
 
-    let right_label = if searching && matches.is_empty() {
+    let base_label = if searching && matches.is_empty() {
         format!("{} scanning", spinner(tick))
     } else if matches.is_empty() && !query.is_empty() {
         "no matches".to_string()
@@ -60,9 +58,20 @@ pub fn draw_matches_panel(f: &mut Frame, app: &mut App, area: Rect) -> Rect {
             format!("{} results{}", total, ind)
         }
     };
+    let scope = if app.local_enabled {
+        "local+global"
+    } else {
+        "global only"
+    };
+    let right_label = format!("{} · {}", base_label, scope);
 
     let head = Rect::new(area.x, area.y, area.width, 1);
-    let body = Rect::new(area.x, area.y + 1, area.width, area.height.saturating_sub(1));
+    let body = Rect::new(
+        area.x,
+        area.y + 1,
+        area.width,
+        area.height.saturating_sub(1),
+    );
 
     draw_section_head(f, head, "RESULTS", &right_label);
 
@@ -73,9 +82,21 @@ pub fn draw_matches_panel(f: &mut Frame, app: &mut App, area: Rect) -> Rect {
 
     if matches.is_empty() {
         if searching {
-            draw_empty_state(f, body, spinner(tick), "Searching filesystem", "Results appear as they are found");
+            draw_empty_state(
+                f,
+                body,
+                spinner(tick),
+                "Searching filesystem",
+                "Results appear as they are found",
+            );
         } else {
-            draw_empty_state(f, body, "∅", "Nothing matched", "Try a shorter query or different segment");
+            draw_empty_state(
+                f,
+                body,
+                "∅",
+                "Nothing matched",
+                "Try a shorter query or different segment",
+            );
         }
         return body;
     }
@@ -118,18 +139,15 @@ pub fn draw_matches_panel(f: &mut Frame, app: &mut App, area: Rect) -> Rect {
             };
 
             let scope = if is_local {
-                Span::styled("near ", Style::default().fg(TEXT_DIM).bg(bg))
+                Span::styled("local ", Style::default().fg(TEXT_DIM).bg(bg))
             } else {
-                Span::styled("     ", Style::default().bg(bg))
+                Span::styled("global", Style::default().fg(GHOST).bg(bg))
             };
 
             ListItem::new(Line::from(vec![
                 rail_span(is_sel),
                 idx_span(idx, is_sel),
-                Span::styled(
-                    format!("{:<6} ", bt.trim()),
-                    Style::default().fg(bc).bg(bg),
-                ),
+                Span::styled(format!("{:<6} ", bt.trim()), Style::default().fg(bc).bg(bg)),
                 scope,
                 freq,
                 Span::styled(parent, Style::default().fg(MUTED).bg(bg)),
@@ -187,8 +205,8 @@ pub fn draw_matches_panel(f: &mut Frame, app: &mut App, area: Rect) -> Rect {
 pub fn draw_frecency_suggestions(f: &mut Frame, app: &App, area: Rect) {
     let mut entries: Vec<(&String, f64)> = app
         .frecency
-        .iter()
-        .map(|(k, _)| (k, app.frecency_score(k)))
+        .keys()
+        .map(|k| (k, app.frecency_score(k)))
         .filter(|(_, s)| *s > 0.0)
         .collect();
     entries.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -249,7 +267,9 @@ pub fn draw_pins_sidebar(f: &mut Frame, area: Rect, pins: &[(&String, &String)])
             ListItem::new(Line::from(vec![
                 Span::styled(
                     format!("@{}", name),
-                    Style::default().fg(TEXT_BRIGHT).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(TEXT_BRIGHT)
+                        .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(" → ", Style::default().fg(GHOST)),
                 Span::styled(dn, Style::default().fg(TEXT_DIM)),
@@ -308,9 +328,7 @@ pub fn draw_pins_full(f: &mut Frame, app: &App, area: Rect, pins: &[(&String, &S
         .collect();
 
     let mut ls = ListState::default();
-    ls.select(Some(
-        app.selected.min(items.len().saturating_sub(1)),
-    ));
+    ls.select(Some(app.selected.min(items.len().saturating_sub(1))));
     f.render_stateful_widget(
         List::new(items)
             .highlight_style(Style::default().bg(BG_SELECTED))
@@ -322,23 +340,44 @@ pub fn draw_pins_full(f: &mut Frame, app: &App, area: Rect, pins: &[(&String, &S
 }
 
 pub fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
-    let trail = app
-        .selected_path()
-        .map(|p| format!("→ {}", shorten_path(p)));
+    let trail = app.status.clone().or_else(|| {
+        app.selected_path()
+            .map(|p| format!("→ {}", shorten_path(p)))
+    });
     draw_hint_bar(
         f,
         area,
         &[
-            Hint { key: "↑↓", label: "move" },
-            Hint { key: "⏎", label: "jump" },
-            Hint { key: "esc", label: "close" },
-            Hint { key: "^u", label: "clear" },
+            Hint {
+                key: "↑↓",
+                label: "move",
+            },
+            Hint {
+                key: "⏎",
+                label: "jump",
+            },
+            Hint {
+                key: "^t",
+                label: "pin",
+            },
+            Hint {
+                key: "^g",
+                label: "scope",
+            },
+            Hint {
+                key: "^u",
+                label: "clear",
+            },
+            Hint {
+                key: "esc",
+                label: "close",
+            },
         ],
         trail.as_deref(),
     );
 }
 
-pub fn draw_jump_flash(f: &mut Frame, target: &PathBuf) {
+pub fn draw_jump_flash(f: &mut Frame, target: &Path) {
     let short = shorten_path(target);
     let name = target
         .file_name()

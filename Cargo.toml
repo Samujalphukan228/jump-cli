@@ -1,6 +1,6 @@
 [package]
 name = "jump"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "Zero-config directory jumper"
 license = "MIT"
@@ -15,7 +15,9 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-walkdir = "2"
+clap_complete = "4"
+ignore = "0.4"
+toml = "0.8"
 dirs = "5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

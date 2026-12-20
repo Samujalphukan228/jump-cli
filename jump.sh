@@ -1,4 +1,4 @@
-# jump shell wrapper — v0.4.0
+# jump shell wrapper — v0.5.0
 # Directory jumper
 # Installed into ~/.bashrc or ~/.zshrc by install.sh
 
@@ -11,20 +11,21 @@ _jump_cd() {
     local exit_code=$?
     if [ $exit_code -ne 0 ]; then
         rm -f "$tmp"
-        return 1
+        return $exit_code
     fi
     if [ -s "$tmp" ]; then
-        local target
-        target=$(cat "$tmp")
+        local target=""
+        IFS= read -r -d '' target < "$tmp"
         rm -f "$tmp"
-        cd "$target" || return 1
+        [ -n "$target" ] || return 1
+        cd -- "$target" || return 1
     else
         rm -f "$tmp"
     fi
 }
 
 function jump() {
-    if [ "$1" = "-" ]; then
+    if [ "${1:-}" = "-" ]; then
         _jump_cd -
         return $?
     fi
