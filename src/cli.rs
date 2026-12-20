@@ -6,7 +6,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(
     name = "jump",
-    about = "Instant directory jumper + file explorer",
+    about = "Instant directory jumper",
     version = "0.4.0",
     disable_version_flag = true
 )]
@@ -14,7 +14,7 @@ pub struct Cli {
     #[arg(short = 'v', long = "version", action = clap::ArgAction::Version)]
     pub _version: (),
 
-    /// Optional initial query or path for explorer
+    /// Optional initial search query
     pub query: Option<String>,
 
     #[arg(short, long)]
@@ -37,10 +37,6 @@ pub struct Cli {
 
     #[arg(long)]
     pub list: bool,
-
-    /// Open the file explorer TUI
-    #[arg(short = 'e', long)]
-    pub explore: bool,
 
     #[arg(long, num_args = 1..=2, value_names = ["NAME", "PATH"])]
     pub pin: Option<Vec<String>>,

@@ -6,7 +6,6 @@ use ratatui::style::Color;
 
 pub const BG: Color = Color::Rgb(18, 18, 18);
 pub const BG_SURFACE: Color = Color::Rgb(24, 24, 24);
-pub const BG_PANEL: Color = Color::Rgb(30, 30, 30);
 pub const BG_CARD: Color = Color::Rgb(22, 22, 22);
 pub const BG_INSET: Color = Color::Rgb(14, 14, 14);
 pub const BG_SELECTED: Color = Color::Rgb(46, 46, 46);

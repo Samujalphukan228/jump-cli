@@ -4,7 +4,7 @@ use ratatui::{
     layout::{Alignment, Margin, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Block, Paragraph},
     Frame,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -313,33 +313,6 @@ pub fn draw_scroll_track(
             Rect::new(track.x, track.y + y, 1, 1),
         );
     }
-}
-
-pub fn draw_modal_shell(f: &mut Frame, area: Rect, title: &str, subtitle: &str) -> Rect {
-    f.render_widget(Clear, area);
-    draw_rounded_frame(f, area, BG_PANEL);
-
-    if area.height < 4 || area.width < 6 {
-        return area;
-    }
-
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(
-                format!("  {}  ", title),
-                Style::default().fg(TEXT_BRIGHT).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(subtitle, Style::default().fg(MUTED)),
-        ])),
-        Rect::new(area.x + 1, area.y + 1, area.width.saturating_sub(2), 1),
-    );
-
-    Rect::new(
-        area.x + 2,
-        area.y + 2,
-        area.width.saturating_sub(4),
-        area.height.saturating_sub(3),
-    )
 }
 
 pub fn draw_jump_success(f: &mut Frame, area: Rect, parent: &str, name: &str) {
