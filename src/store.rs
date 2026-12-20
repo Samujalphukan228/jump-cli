@@ -8,11 +8,26 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-#[derive(Serialize, Deserialize, Default)]
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
 pub struct Store {
+    #[serde(default)]
+    pub schema_version: u32,
     pub frecency: HashMap<String, VisitStats>,
     pub pins: HashMap<String, String>,
     pub prev: Option<String>,
+}
+
+impl Default for Store {
+    fn default() -> Self {
+        Self {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            frecency: HashMap::new(),
+            pins: HashMap::new(),
+            prev: None,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -124,8 +139,19 @@ impl Store {
                 return Self::default();
             }
         };
-        match serde_json::from_str(&raw) {
-            Ok(store) => store,
+        match serde_json::from_str::<Store>(&raw) {
+            Ok(mut store) => {
+                if store.schema_version > CURRENT_SCHEMA_VERSION {
+                    eprintln!(
+                        "warning: {} has schema version {} (newer than supported {})",
+                        path.display(),
+                        store.schema_version,
+                        CURRENT_SCHEMA_VERSION
+                    );
+                }
+                store.migrate();
+                store
+            }
             Err(e) => {
                 let backup = Self::backup_corrupt(path);
                 eprintln!(
@@ -138,6 +164,14 @@ impl Store {
                 );
                 Self::default()
             }
+        }
+    }
+
+    /// Apply forward schema migrations in place.
+    fn migrate(&mut self) {
+        if self.schema_version < 1 {
+            // v0 -> v1: initial versioned schema (structure unchanged).
+            self.schema_version = 1;
         }
     }
 
