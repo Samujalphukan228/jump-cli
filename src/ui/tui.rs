@@ -300,10 +300,32 @@ pub fn run_tui(
                         pending = true;
                         last_key = Instant::now();
                     }
+                    KeyCode::Delete if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        app.delete_word_forward();
+                        pending = true;
+                        last_key = Instant::now();
+                    }
                     KeyCode::Delete => {
                         app.delete_char();
                         pending = true;
                         last_key = Instant::now();
+                    }
+                    KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::ALT) => {
+                        app.delete_word_forward();
+                        pending = true;
+                        last_key = Instant::now();
+                    }
+                    KeyCode::Left if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        app.cursor_word_left()
+                    }
+                    KeyCode::Right if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        app.cursor_word_right()
+                    }
+                    KeyCode::Tab => {
+                        if app.complete_selected() {
+                            pending = true;
+                            last_key = Instant::now();
+                        }
                     }
                     KeyCode::Left => app.cursor_left(),
                     KeyCode::Right => app.cursor_right(),

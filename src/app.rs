@@ -165,6 +165,98 @@ impl App {
         }
     }
 
+    fn is_word_char(c: char) -> bool {
+        c.is_alphanumeric() || c == '_' || c == '-' || c == '.'
+    }
+
+    fn prev_word_boundary(&self) -> usize {
+        let mut i = self.cursor;
+        while i > 0 {
+            let ch = self.input[..i].chars().last().unwrap();
+            if Self::is_word_char(ch) {
+                break;
+            }
+            i -= ch.len_utf8();
+        }
+        while i > 0 {
+            let ch = self.input[..i].chars().last().unwrap();
+            if !Self::is_word_char(ch) {
+                break;
+            }
+            i -= ch.len_utf8();
+        }
+        i
+    }
+
+    fn next_word_boundary(&self) -> usize {
+        let mut i = self.cursor;
+        while i < self.input.len() {
+            let ch = self.input[i..].chars().next().unwrap();
+            if Self::is_word_char(ch) {
+                break;
+            }
+            i += ch.len_utf8();
+        }
+        while i < self.input.len() {
+            let ch = self.input[i..].chars().next().unwrap();
+            if !Self::is_word_char(ch) {
+                break;
+            }
+            i += ch.len_utf8();
+        }
+        i
+    }
+
+    pub fn cursor_word_left(&mut self) {
+        self.cursor = self.prev_word_boundary();
+    }
+
+    pub fn cursor_word_right(&mut self) {
+        self.cursor = self.next_word_boundary();
+    }
+
+    pub fn delete_word_forward(&mut self) {
+        if self.cursor >= self.input.len() {
+            return;
+        }
+        let end = self.next_word_boundary();
+        self.input.replace_range(self.cursor..end, "");
+        self.selected = 0;
+        self.scroll_offset = 0;
+    }
+
+    /// Tab-complete the selected result's folder name as the current search token.
+    pub fn complete_selected(&mut self) -> bool {
+        let name = match self.selected_path() {
+            Some(path) => match path.file_name().and_then(|n| n.to_str()) {
+                Some(n) if !n.is_empty() => n.to_string(),
+                _ => return false,
+            },
+            None => return false,
+        };
+        let token_start = self
+            .input
+            .rfind(char::is_whitespace)
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let last_token = self.input[token_start..].to_string();
+        if last_token.is_empty() {
+            if !self.input.is_empty() && !self.input.ends_with(char::is_whitespace) {
+                self.input.push(' ');
+            }
+            self.input.push_str(&name);
+        } else if name.to_lowercase().starts_with(&last_token.to_lowercase()) {
+            self.input.replace_range(token_start.., &name);
+        } else if last_token.to_lowercase() != name.to_lowercase() {
+            self.input.push(' ');
+            self.input.push_str(&name);
+        }
+        self.cursor = self.input.len();
+        self.selected = 0;
+        self.scroll_offset = 0;
+        true
+    }
+
     pub fn insert_char(&mut self, c: char) {
         self.input.insert(self.cursor, c);
         self.cursor += c.len_utf8();
