@@ -2,9 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs;
-use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Serialize, Deserialize, Default)]
 pub struct Store {
@@ -43,6 +45,55 @@ pub fn frecency_score_for(
     }
 }
 
+pub struct StoreLock {
+    path: PathBuf,
+}
+
+impl StoreLock {
+    fn lock_path(path: &Path) -> PathBuf {
+        path.with_file_name(format!(
+            "{}.lock",
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("data.json")
+        ))
+    }
+
+    fn acquire(path: &Path) -> Option<Self> {
+        let lock_path = Self::lock_path(path);
+        for _ in 0..100 {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(mut file) => {
+                    let _ = write!(file, "{}", std::process::id());
+                    return Some(Self { path: lock_path });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // Break stale locks left by crashed processes.
+                    if let Ok(meta) = fs::metadata(&lock_path) {
+                        if let Ok(modified) = meta.modified() {
+                            if modified.elapsed().unwrap_or_default() > Duration::from_secs(10) {
+                                let _ = fs::remove_file(&lock_path);
+                                continue;
+                            }
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 impl Store {
     pub fn data_path() -> PathBuf {
         let base = dirs::data_local_dir()
@@ -61,14 +112,58 @@ impl Store {
             .unwrap_or_default()
     }
 
+    #[allow(dead_code)]
     pub fn save(&self) {
+        let path = Self::data_path();
+        let _ = self.save_to(&path);
+    }
+
+    #[allow(dead_code)]
+    fn save_to(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let _lock = StoreLock::acquire(path);
+        self.write_atomic(path)
+    }
+
+    fn write_atomic(&self, path: &Path) -> std::io::Result<()> {
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp = path.with_file_name(format!(
+            ".{}.tmp.{}.{}",
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("data.json"),
+            std::process::id(),
+            nanos
+        ));
+        let result = (|| {
+            let mut file = File::create(&tmp)?;
+            file.write_all(json.as_bytes())?;
+            file.write_all(b"\n")?;
+            file.sync_all()?;
+            fs::rename(&tmp, path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
+    }
+
+    /// Atomically reload, mutate, and save under the cross-process lock.
+    pub fn update<F: FnOnce(&mut Store)>(f: F) {
         let path = Self::data_path();
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(&path, json);
-        }
+        let _lock = StoreLock::acquire(&path);
+        let mut store = Self::load();
+        f(&mut store);
+        let _ = store.write_atomic(&path);
     }
 
     pub fn record_visit(&mut self, path: &str) {

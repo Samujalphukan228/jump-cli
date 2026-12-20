@@ -18,14 +18,15 @@ use clap::Parser;
 use std::fs;
 use std::path::PathBuf;
 
-fn emit_target(target: &PathBuf, output: &Option<PathBuf>, store: &mut Store) {
+fn emit_target(target: &PathBuf, output: &Option<PathBuf>) {
     let target_str = target.to_string_lossy().to_string();
     let cwd = std::env::current_dir()
         .ok()
         .map(|p| p.to_string_lossy().to_string());
-    store.prev = cwd;
-    store.record_visit(&target_str);
-    store.save();
+    Store::update(|store| {
+        store.prev = cwd;
+        store.record_visit(&target_str);
+    });
     if let Some(output_path) = output {
         fs::write(output_path, target.to_string_lossy().as_bytes())
             .expect("Failed to write output file");
@@ -36,7 +37,7 @@ fn emit_target(target: &PathBuf, output: &Option<PathBuf>, store: &mut Store) {
 
 fn main() {
     let cli = Cli::parse();
-    let mut store = Store::load();
+    let store = Store::load();
 
     // --list
     if cli.list {
@@ -55,18 +56,21 @@ fn main() {
             std::env::current_dir().expect("Could not get current dir")
         };
         let canonical = path.canonicalize().unwrap_or(path);
-        store
-            .pins
-            .insert(name.clone(), canonical.to_string_lossy().to_string());
-        store.save();
+        let canonical_str = canonical.to_string_lossy().to_string();
+        Store::update(|store| {
+            store.pins.insert(name.clone(), canonical_str.clone());
+        });
         eprintln!("✓ pinned @{} → {}", name, canonical.display());
         return;
     }
 
     // --unpin
     if let Some(ref name) = cli.unpin {
-        if store.pins.remove(name).is_some() {
-            store.save();
+        let mut removed = false;
+        Store::update(|store| {
+            removed = store.pins.remove(name).is_some();
+        });
+        if removed {
             eprintln!("✓ unpinned @{}", name);
         } else {
             eprintln!("✗ no pin named @{}", name);
@@ -87,7 +91,7 @@ fn main() {
                     eprintln!("✗ previous dir gone: {}", prev);
                     std::process::exit(1);
                 }
-                emit_target(&target, &cli.output, &mut store);
+                emit_target(&target, &cli.output);
                 return;
             }
         }
@@ -98,7 +102,7 @@ fn main() {
         if let Some(pinned_path) = store.pins.get(q) {
             let target = PathBuf::from(pinned_path);
             if target.exists() {
-                emit_target(&target, &cli.output, &mut store);
+                emit_target(&target, &cli.output);
                 return;
             }
         }
@@ -108,7 +112,7 @@ fn main() {
     if let Some(ref q) = cli.query {
         if let Some(target) = crate::utils::resolve_path_query(q) {
             if target.is_dir() {
-                emit_target(&target, &cli.output, &mut store);
+                emit_target(&target, &cli.output);
             } else {
                 eprintln!("✗ not a directory: {}", target.display());
                 std::process::exit(1);
@@ -148,5 +152,5 @@ fn main() {
         }
     };
 
-    emit_target(&target, &cli.output, &mut store);
+    emit_target(&target, &cli.output);
 }
