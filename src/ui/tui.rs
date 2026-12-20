@@ -91,6 +91,61 @@ fn spawn_search(
     });
 }
 
+fn sanitize_pin_name(path: &std::path::Path) -> String {
+    let base = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("dir")
+        .to_lowercase();
+    let mut out = String::new();
+    for ch in base.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "dir".to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn toggle_pin(app: &mut App) -> String {
+    let target = match resolve_selection(app) {
+        Some(p) => p.canonicalize().unwrap_or(p),
+        None => return "nothing selected to pin".to_string(),
+    };
+    let existing = app.pins.iter().find_map(|(name, path)| {
+        let p = PathBuf::from(path);
+        let same = p == target || p.canonicalize().ok() == Some(target.clone());
+        if same { Some(name.clone()) } else { None }
+    });
+    if let Some(name) = existing {
+        Store::update(|disk| {
+            disk.pins.remove(&name);
+        });
+        app.pins = Store::load().pins;
+        return format!("unpinned @{}", name);
+    }
+    let base = sanitize_pin_name(&target);
+    let mut name = base.clone();
+    let mut suffix = 2;
+    while app.pins.contains_key(&name) {
+        name = format!("{}-{}", base, suffix);
+        suffix += 1;
+    }
+    let canonical = target.to_string_lossy().to_string();
+    let pin_name = name.clone();
+    Store::update(|disk| {
+        disk.pins.insert(pin_name.clone(), canonical.clone());
+    });
+    app.pins = Store::load().pins;
+    format!("pinned @{}", name)
+}
+
 fn resolve_selection(app: &App) -> Option<PathBuf> {
     let pin_view = !app.input.is_empty()
         && app.results.matches.is_empty()
@@ -197,7 +252,9 @@ pub fn run_tui(
                         break Some(target);
                     }
                 }
-                Event::Key(key) => match key.code {
+                Event::Key(key) => {
+                    app.status = None;
+                    match key.code {
                     KeyCode::Esc => break None,
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         break None
@@ -267,7 +324,12 @@ pub fn run_tui(
                         pending = true;
                         last_key = Instant::now();
                     }
+                    KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        let msg = toggle_pin(&mut app);
+                        app.status = Some(msg);
+                    }
                     _ => {}
+                }
                 },
                 _ => {}
             }

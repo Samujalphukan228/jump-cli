@@ -24,6 +24,7 @@ pub struct App {
     pub pins: HashMap<String, String>,
     pub frecency: HashMap<String, VisitStats>,
     pub layout: JumpLayout,
+    pub status: Option<String>,
 }
 
 impl App {
@@ -41,6 +42,7 @@ impl App {
             pins,
             frecency,
             layout: JumpLayout::default(),
+            status: None,
         }
     }
 

@@ -322,17 +322,19 @@ pub fn draw_pins_full(f: &mut Frame, app: &App, area: Rect, pins: &[(&String, &S
 }
 
 pub fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
-    let trail = app
-        .selected_path()
-        .map(|p| format!("→ {}", shorten_path(p)));
+    let trail = app.status.clone().or_else(|| {
+        app.selected_path()
+            .map(|p| format!("→ {}", shorten_path(p)))
+    });
     draw_hint_bar(
         f,
         area,
         &[
             Hint { key: "↑↓", label: "move" },
             Hint { key: "⏎", label: "jump" },
-            Hint { key: "esc", label: "close" },
+            Hint { key: "^t", label: "pin" },
             Hint { key: "^u", label: "clear" },
+            Hint { key: "esc", label: "close" },
         ],
         trail.as_deref(),
     );
