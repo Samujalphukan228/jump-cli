@@ -18,7 +18,7 @@ use crate::ui::chrome::{
     progress_meter, Hint,
 };
 use crate::ui::helpers::{tui_init, tui_restore};
-use crate::utils::shorten_path;
+use crate::utils::{format_time, shorten_path};
 
 #[derive(Default)]
 struct DashboardState {
@@ -269,6 +269,13 @@ fn draw_list(f: &mut Frame, store: &Store, state: &mut DashboardState) {
     }
 
     draw_rule(f, chunks[3]);
+    let trail = if let Some(status) = &state.status {
+        status.clone()
+    } else if let Some(prev) = &store.prev {
+        format!("prev: {}", shorten_path(&PathBuf::from(prev)))
+    } else {
+        "frecency + pins".to_string()
+    };
     draw_hint_bar(
         f,
         chunks[4],
@@ -279,7 +286,7 @@ fn draw_list(f: &mut Frame, store: &Store, state: &mut DashboardState) {
             Hint { key: "d", label: "delete" },
             Hint { key: "esc", label: "close" },
         ],
-        Some(state.status.as_deref().unwrap_or("frecency + pins")),
+        Some(&trail),
     );
 }
 
@@ -291,10 +298,28 @@ fn draw_history_panel(
     scroll: &mut usize,
     focused: bool,
 ) {
-    let title = if focused { "FREQUENCY · active" } else { "FREQUENCY" };
-    let inner = draw_card_frame(f, area, title);
-
     let entries = history_entries(store);
+    let visible = area.height.saturating_sub(2) as usize;
+    if !entries.is_empty() {
+        clamp_scroll(scroll, selected, visible, entries.len());
+    }
+    let range = if entries.len() > visible && visible > 0 {
+        format!(
+            "{}-{}/{}",
+            *scroll + 1,
+            (*scroll + visible).min(entries.len()),
+            entries.len()
+        )
+    } else {
+        format!("{}", entries.len())
+    };
+    let title = format!(
+        "FREQUENCY · {}{}",
+        range,
+        if focused { " · active" } else { "" }
+    );
+    let inner = draw_card_frame(f, area, &title);
+
     if entries.is_empty() {
         draw_empty_state(
             f,
@@ -306,8 +331,6 @@ fn draw_history_panel(
         return;
     }
 
-    let visible = inner.height as usize;
-    clamp_scroll(scroll, selected, visible, entries.len());
     let max = entries.first().map(|(_, s)| *s).unwrap_or(1.0);
     let sel = selected.min(entries.len() - 1);
 
@@ -323,7 +346,10 @@ fn draw_history_panel(
             } else {
                 BG_CARD
             };
-            let visits = store.frecency.get(*path).map(|s| s.visits).unwrap_or(0);
+            let stats = store.frecency.get(*path);
+            let visits = stats.map(|s| s.visits).unwrap_or(0);
+            let last = stats.map(|s| s.last).unwrap_or(0);
+            let missing = !PathBuf::from(path.as_str()).is_dir();
             let short = shorten_path(&PathBuf::from(path.as_str()));
             let pb = PathBuf::from(path.as_str());
             let name = pb
@@ -334,8 +360,8 @@ fn draw_history_panel(
                 .rfind('/')
                 .map(|p| format!("{}/", &short[..p]))
                 .unwrap_or_default();
-            let bar = progress_meter(*score, max, 12);
-            ListItem::new(Line::from(vec![
+            let bar = progress_meter(*score, max, 10);
+            let mut spans = vec![
                 Span::styled(
                     if is_sel { "▎" } else { " " },
                     Style::default().fg(RAIL).bg(bg),
@@ -347,6 +373,10 @@ fn draw_history_panel(
                     Style::default().fg(ACCENT_SOFT).bg(bg),
                 ),
                 Span::styled(format!("{:>3}v ", visits), Style::default().fg(MUTED).bg(bg)),
+                Span::styled(
+                    format!("{:>4} ", format_time(last)),
+                    Style::default().fg(MUTED).bg(bg),
+                ),
                 Span::styled(parent, Style::default().fg(MUTED).bg(bg)),
                 Span::styled(
                     name,
@@ -359,8 +389,14 @@ fn draw_history_panel(
                         Style::default().fg(TEXT).bg(bg)
                     },
                 ),
-            ]))
-            .style(Style::default().bg(bg))
+            ];
+            if missing {
+                spans.push(Span::styled(
+                    "  missing",
+                    Style::default().fg(GHOST).bg(bg).add_modifier(Modifier::BOLD),
+                ));
+            }
+            ListItem::new(Line::from(spans)).style(Style::default().bg(bg))
         })
         .collect();
 
@@ -375,21 +411,33 @@ fn draw_pins_panel(
     scroll: &mut usize,
     focused: bool,
 ) {
-    let title = if focused {
-        format!("PINS · {} · active", store.pins.len())
+    let pins = pin_entries(store);
+    let visible = area.height.saturating_sub(2) as usize;
+    if !pins.is_empty() {
+        clamp_scroll(scroll, selected, visible, pins.len());
+    }
+    let range = if pins.len() > visible && visible > 0 {
+        format!(
+            "{}-{}/{}",
+            *scroll + 1,
+            (*scroll + visible).min(pins.len()),
+            pins.len()
+        )
     } else {
-        format!("PINS · {}", store.pins.len())
+        format!("{}", pins.len())
     };
+    let title = format!(
+        "PINS · {}{}",
+        range,
+        if focused { " · active" } else { "" }
+    );
     let inner = draw_card_frame(f, area, &title);
 
-    let pins = pin_entries(store);
     if pins.is_empty() {
         draw_empty_state(f, inner, "@", "No pins", "jump --pin name");
         return;
     }
 
-    let visible = inner.height as usize;
-    clamp_scroll(scroll, selected, visible, pins.len());
     let sel = selected.min(pins.len() - 1);
 
     let items: Vec<ListItem> = pins
@@ -405,6 +453,7 @@ fn draw_pins_panel(
                 BG_CARD
             };
             let short = shorten_path(&PathBuf::from(path.as_str()));
+            let exists = PathBuf::from(path.as_str()).is_dir();
             ListItem::new(Line::from(vec![
                 Span::styled(
                     if is_sel { "▎" } else { " " },
@@ -419,7 +468,11 @@ fn draw_pins_panel(
                 ),
                 Span::styled("→ ", Style::default().fg(GHOST).bg(bg)),
                 Span::styled(
-                    short,
+                    if exists {
+                        short
+                    } else {
+                        format!("{}  missing", short)
+                    },
                     if is_sel {
                         Style::default().fg(TEXT_BRIGHT).bg(bg)
                     } else {
