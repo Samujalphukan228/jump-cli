@@ -1,12 +1,12 @@
 // src/search.rs
 
-use crate::filter::{collect_gitignore_patterns, is_build_artifact, is_gitignored, should_skip_dir};
+use crate::filter::{is_build_artifact, should_skip_dir};
 use crate::store::VisitStats;
 
+use ignore::WalkBuilder;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use walkdir::WalkDir;
 
 pub fn match_rank(path: &PathBuf, query: &str) -> u8 {
     rank_name(
@@ -153,40 +153,41 @@ fn search_inner(
     }
     let name_query_lower = parts.name_query;
     let path_filters = parts.path_filters;
-    let gi_patterns = if respect_gitignore {
-        collect_gitignore_patterns(root, root)
-    } else {
-        vec![]
-    };
     let is_cancelled = || cancel.map(|f| f()).unwrap_or(false);
+
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .max_depth(Some(max_depth))
+        .follow_links(false)
+        .hidden(false)
+        .git_ignore(respect_gitignore)
+        .git_global(respect_gitignore)
+        .git_exclude(respect_gitignore)
+        .ignore(respect_gitignore)
+        .parents(respect_gitignore)
+        .require_git(false);
+
+    builder.filter_entry(|e| {
+        if e.depth() == 0 {
+            return true;
+        }
+        if !e.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+            return false;
+        }
+        let name = e.file_name().to_string_lossy();
+        if should_skip_dir(&name) {
+            return false;
+        }
+        if is_build_artifact(e.path(), &name) {
+            return false;
+        }
+        true
+    });
 
     let mut matches: Vec<PathBuf> = Vec::new();
     let mut last_emit = Instant::now();
     let mut pending_batch = 0usize;
-    let walker = WalkDir::new(root)
-        .max_depth(max_depth)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|e| {
-            if is_cancelled() {
-                return false;
-            }
-            if !e.file_type().is_dir() {
-                return false;
-            }
-            let name = e.file_name().to_string_lossy();
-            if should_skip_dir(&name) {
-                return false;
-            }
-            if is_build_artifact(e) {
-                return false;
-            }
-            if respect_gitignore && is_gitignored(&name, &gi_patterns) {
-                return false;
-            }
-            true
-        });
-    for entry in walker {
+    for entry in builder.build() {
         if is_cancelled() {
             return vec![];
         }
@@ -194,7 +195,7 @@ fn search_inner(
             Ok(e) => e,
             Err(_) => continue,
         };
-        if !e.file_type().is_dir() {
+        if !e.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
             continue;
         }
         let name = e.file_name().to_string_lossy().to_lowercase();

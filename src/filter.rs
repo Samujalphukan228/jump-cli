@@ -1,8 +1,7 @@
 // src/filter.rs
 
 use crate::config::SKIP_DIRS;
-use std::fs;
-use std::path::PathBuf;
+use std::path::Path;
 
 pub fn should_skip_dir(name: &str) -> bool {
     if name.starts_with('.') {
@@ -26,9 +25,7 @@ pub fn should_skip_dir(name: &str) -> bool {
     false
 }
 
-pub fn is_build_artifact(entry: &walkdir::DirEntry) -> bool {
-    let name = entry.file_name().to_string_lossy();
-    let path = entry.path();
+pub fn is_build_artifact(path: &Path, name: &str) -> bool {
     if name == "target" {
         if path.join("CACHEDIR.TAG").exists()
             || path.join(".rustc_info.json").exists()
@@ -50,41 +47,4 @@ pub fn is_build_artifact(entry: &walkdir::DirEntry) -> bool {
         return true;
     }
     false
-}
-
-pub fn collect_gitignore_patterns(start: &PathBuf, root: &PathBuf) -> Vec<String> {
-    let mut patterns = Vec::new();
-    let mut current = start.as_path();
-    loop {
-        let gi = current.join(".gitignore");
-        if gi.exists() {
-            if let Ok(content) = fs::read_to_string(&gi) {
-                for line in content.lines() {
-                    let line = line.trim();
-                    if !line.is_empty() && !line.starts_with('#') {
-                        patterns.push(line.trim_start_matches('/').to_string());
-                    }
-                }
-            }
-        }
-        if current == root.as_path() {
-            break;
-        }
-        match current.parent() {
-            Some(p) => current = p,
-            None => break,
-        }
-    }
-    patterns
-}
-
-pub fn is_gitignored(name: &str, patterns: &[String]) -> bool {
-    patterns.iter().any(|p| {
-        let p = p.trim_end_matches('/');
-        if p.starts_with('*') {
-            name.ends_with(p.trim_start_matches('*'))
-        } else {
-            name == p
-        }
-    })
 }
