@@ -143,16 +143,31 @@ fn main() {
 
     // Open TUI
     let file_cfg = crate::config::load_file_config();
-    let root = cli
-        .root
-        .clone()
-        .or_else(|| file_cfg.roots.first().cloned())
-        .unwrap_or_else(|| dirs::home_dir().expect("No home directory"));
-
-    if !root.exists() {
-        eprintln!("error: root does not exist: {}", root.display());
-        std::process::exit(1);
-    }
+    let roots: Vec<PathBuf> = if let Some(ref r) = cli.root {
+        if !r.exists() {
+            eprintln!("error: root does not exist: {}", r.display());
+            std::process::exit(1);
+        }
+        vec![r.clone()]
+    } else if !file_cfg.roots.is_empty() {
+        let mut valid = Vec::new();
+        for r in &file_cfg.roots {
+            if r.exists() {
+                if !valid.contains(r) {
+                    valid.push(r.clone());
+                }
+            } else {
+                eprintln!("warning: skipping missing search root: {}", r.display());
+            }
+        }
+        if valid.is_empty() {
+            eprintln!("error: no valid search roots configured");
+            std::process::exit(1);
+        }
+        valid
+    } else {
+        vec![dirs::home_dir().expect("No home directory")]
+    };
 
     let local_depth = if cli.all {
         0
@@ -176,7 +191,7 @@ fn main() {
         skip_dirs,
     };
 
-    let target = match run_tui(cli.query, root, local_opts, global_opts, &store) {
+    let target = match run_tui(cli.query, roots, local_opts, global_opts, &store) {
         Ok(Some(p)) => p,
         Ok(None) => {
             eprintln!("cancelled.");

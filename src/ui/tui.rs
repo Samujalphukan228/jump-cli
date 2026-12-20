@@ -17,7 +17,7 @@ use crate::ui::helpers::{tui_init, tui_restore};
 
 fn spawn_search(
     query: String,
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     cwd: PathBuf,
     local_opts: SearchOptions,
     global_opts: SearchOptions,
@@ -28,7 +28,8 @@ fn spawn_search(
 ) {
     thread::spawn(move || {
         let cancelled = || gc.load(Ordering::Relaxed) != gen;
-        let local = if cwd == root || local_opts.max_depth == 0 {
+        let cwd_is_root = roots.iter().any(|r| r == &cwd);
+        let local = if cwd_is_root || local_opts.max_depth == 0 {
             vec![]
         } else {
             search_with_cancel(&cwd, &query, &local_opts, &frecency, Some(&cancelled))
@@ -45,40 +46,41 @@ fn spawn_search(
             tick: 2,
         });
         let ls: HashSet<PathBuf> = local.iter().cloned().collect();
-        let global: Vec<PathBuf> = search_streaming(
-            &root,
-            &query,
-            &global_opts,
-            &frecency,
-            Some(&cancelled),
-            |snapshot| {
-                if cancelled() {
-                    return;
-                }
-                let partial: Vec<PathBuf> = snapshot
-                    .iter()
-                    .filter(|p| !ls.contains(*p))
-                    .cloned()
-                    .collect();
-                let all = merge_local_first(local.clone(), partial, &query, &frecency);
-                if let Ok(mut guard) = tx.lock() {
-                    *guard = Some(SearchResults {
-                        query: query.clone(),
-                        matches: all,
-                        local_count: lc,
-                        searching: true,
-                        tick: 2,
-                    });
-                }
-            },
-        )
-        .into_iter()
-        .filter(|p| !ls.contains(p))
-        .collect();
+        let mut accumulated: Vec<PathBuf> = Vec::new();
+        for root in &roots {
+            if cancelled() {
+                return;
+            }
+            let root_results = search_streaming(
+                root,
+                &query,
+                &global_opts,
+                &frecency,
+                Some(&cancelled),
+                |snapshot| {
+                    if cancelled() {
+                        return;
+                    }
+                    let mut combined = accumulated.clone();
+                    combined.extend(snapshot.iter().filter(|p| !ls.contains(*p)).cloned());
+                    let all = merge_local_first(local.clone(), combined, &query, &frecency);
+                    if let Ok(mut guard) = tx.lock() {
+                        *guard = Some(SearchResults {
+                            query: query.clone(),
+                            matches: all,
+                            local_count: lc,
+                            searching: true,
+                            tick: 2,
+                        });
+                    }
+                },
+            );
+            accumulated.extend(root_results.into_iter().filter(|p| !ls.contains(p)));
+        }
         if cancelled() {
             return;
         }
-        let all = merge_local_first(local, global, &query, &frecency);
+        let all = merge_local_first(local, accumulated, &query, &frecency);
         *tx.lock().unwrap() = Some(SearchResults {
             query,
             matches: all,
@@ -107,13 +109,18 @@ fn resolve_selection(app: &App) -> Option<PathBuf> {
 
 pub fn run_tui(
     initial_query: Option<String>,
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     local_opts: SearchOptions,
     global_opts: SearchOptions,
     store: &Store,
 ) -> std::io::Result<Option<PathBuf>> {
     let mut terminal = tui_init()?;
-    let cwd = std::env::current_dir().unwrap_or_else(|_| root.clone());
+    let cwd = std::env::current_dir().unwrap_or_else(|_| {
+        roots
+            .first()
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from("."))
+    });
     let mut app = App::new(
         initial_query.as_deref().unwrap_or(""),
         store.pins.clone(),
@@ -128,7 +135,7 @@ pub fn run_tui(
         let g = gc.fetch_add(1, Ordering::SeqCst) + 1;
         spawn_search(
             app.input.clone(),
-            root.clone(),
+            roots.clone(),
             cwd.clone(),
             local_opts.clone(),
             global_opts.clone(),
@@ -169,7 +176,7 @@ pub fn run_tui(
                 let g = gc.fetch_add(1, Ordering::SeqCst) + 1;
                 spawn_search(
                     app.input.clone(),
-                    root.clone(),
+                    roots.clone(),
                     cwd.clone(),
                     local_opts.clone(),
                     global_opts.clone(),
