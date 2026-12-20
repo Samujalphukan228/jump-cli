@@ -5,20 +5,20 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{List, ListItem},
+    widgets::Paragraph,
     Frame,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::config::*;
 use crate::store::Store;
 use crate::ui::chrome::{
-    clear, draw_brand_bar, draw_card_frame, draw_empty_state, draw_hint_bar, draw_rule, inset,
-    progress_meter, Hint,
+    clear, content_shell, draw_empty_state, draw_hint_bar, draw_pane_header, draw_top_bar,
+    draw_vertical_rule, render_split_line, spans_width, truncate_text, Hint,
 };
 use crate::ui::helpers::{tui_init, tui_restore};
-use crate::utils::{format_time, shorten_path};
+use crate::utils::{format_age, shorten_path};
 
 #[derive(Default)]
 struct DashboardState {
@@ -65,6 +65,34 @@ fn clamp_scroll(scroll: &mut usize, selected: usize, visible: usize, total: usiz
     if *scroll > max_scroll {
         *scroll = max_scroll;
     }
+}
+
+fn range_label(total: usize, scroll: usize, visible: usize) -> String {
+    if total > visible && visible > 0 {
+        format!(
+            "{}-{} of {}",
+            scroll + 1,
+            (scroll + visible).min(total),
+            total
+        )
+    } else {
+        String::new()
+    }
+}
+
+fn split_path(path: &Path) -> (String, String) {
+    let short = shorten_path(path);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| short.clone());
+    let parent = path
+        .parent()
+        .map(shorten_path)
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| short.clone());
+    (name, parent)
 }
 
 impl DashboardState {
@@ -239,99 +267,154 @@ fn draw_list(f: &mut Frame, store: &Store, state: &mut DashboardState) {
     let area = f.area();
     clear(f, area);
 
-    let shell = inset(area, 1, 0);
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(6),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ])
-        .split(shell);
+    let shell = content_shell(area);
+    if shell.width < 24 || shell.height < 5 {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "jump",
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            )))
+            .style(Style::default().bg(BG)),
+            shell,
+        );
+        return;
+    }
 
-    draw_brand_bar(
-        f,
-        chunks[0],
-        "JUMP",
-        "memory",
-        Some(&format!("{} places", store.frecency.len())),
-    );
-    draw_rule(f, chunks[1]);
+    let compact = shell.height < 10;
+    let chunks = if compact {
+        Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1),
+                Constraint::Min(2),
+                Constraint::Length(1),
+            ])
+            .split(shell)
+    } else {
+        Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Min(4),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .split(shell)
+    };
+    let (top_i, body_i, footer_i) = if compact { (0, 1, 2) } else { (0, 2, 4) };
 
-    let has_pins = !store.pins.is_empty();
-    if has_pins {
-        let split = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(62), Constraint::Percentage(38)])
-            .split(chunks[2]);
+    let history_count = history_entries(store).len();
+    let pin_count = store.pins.len();
+    let summary = format!("{} places  ·  {} pinned", history_count, pin_count);
+    draw_top_bar(f, chunks[top_i], "library", &summary);
+
+    let body = chunks[body_i];
+    let has_pins = pin_count > 0;
+    if has_pins && body.width >= 76 {
+        let pin_w = ((body.width as u32 * 36 / 100) as u16).clamp(26, 38);
+        let gap = 3u16;
+        let hist_w = body.width.saturating_sub(pin_w + gap);
+        let history_rect = Rect::new(body.x, body.y, hist_w, body.height);
+        let gap_rect = Rect::new(body.x + hist_w, body.y, gap, body.height);
+        let pins_rect = Rect::new(gap_rect.x + gap, body.y, pin_w, body.height);
+
         draw_history_panel(
             f,
             store,
-            split[0],
+            history_rect,
             state.history_selected,
             &mut state.history_scroll,
             !state.focus_pins,
         );
+        draw_vertical_rule(f, Rect::new(gap_rect.x + 1, gap_rect.y, 1, gap_rect.height));
         draw_pins_panel(
             f,
             store,
-            split[1],
+            pins_rect,
             state.pins_selected,
             &mut state.pins_scroll,
             state.focus_pins,
         );
+    } else if has_pins {
+        if state.focus_pins {
+            draw_pins_panel(
+                f,
+                store,
+                body,
+                state.pins_selected,
+                &mut state.pins_scroll,
+                true,
+            );
+        } else {
+            draw_history_panel(
+                f,
+                store,
+                body,
+                state.history_selected,
+                &mut state.history_scroll,
+                true,
+            );
+        }
     } else {
         draw_history_panel(
             f,
             store,
-            chunks[2],
+            body,
             state.history_selected,
             &mut state.history_scroll,
             true,
         );
     }
 
-    draw_rule(f, chunks[3]);
-    let trail = if let Some(status) = &state.status {
-        status.clone()
-    } else if let Some(prev) = &store.prev {
-        format!("prev: {}", shorten_path(&PathBuf::from(prev)))
+    let mut hints = vec![Hint {
+        key: "↑↓",
+        label: "move",
+    }];
+    if has_pins {
+        hints.push(Hint {
+            key: "tab",
+            label: "pane",
+        });
+    }
+    hints.push(Hint {
+        key: "⏎",
+        label: "jump",
+    });
+    hints.push(Hint {
+        key: "d",
+        label: "remove",
+    });
+    if has_pins {
+        hints.push(Hint {
+            key: "u",
+            label: "unpin",
+        });
+    }
+    hints.push(Hint {
+        key: "esc",
+        label: "close",
+    });
+
+    let trail_owned: Option<(String, ratatui::style::Color)> = if let Some(status) = &state.status {
+        let color = if status.contains("removed") || status.contains("unpinned") {
+            SUCCESS
+        } else if status.contains("switch") || status.contains("no longer") {
+            WARNING
+        } else {
+            ACCENT_BRIGHT
+        };
+        Some((status.clone(), color))
     } else {
-        "frecency + pins".to_string()
+        store
+            .prev
+            .as_ref()
+            .map(|prev| (format!("prev  {}", shorten_path(Path::new(prev))), MUTED))
     };
-    draw_hint_bar(
-        f,
-        chunks[4],
-        &[
-            Hint {
-                key: "↑↓",
-                label: "move",
-            },
-            Hint {
-                key: "tab",
-                label: "pane",
-            },
-            Hint {
-                key: "⏎",
-                label: "jump",
-            },
-            Hint {
-                key: "d",
-                label: "delete",
-            },
-            Hint {
-                key: "u",
-                label: "unpin",
-            },
-            Hint {
-                key: "esc",
-                label: "close",
-            },
-        ],
-        Some(&trail),
-    );
+    let trail = trail_owned
+        .as_ref()
+        .map(|(text, color)| (text.as_str(), *color));
+    draw_hint_bar(f, chunks[footer_i], &hints, trail);
 }
 
 fn draw_history_panel(
@@ -342,119 +425,134 @@ fn draw_history_panel(
     scroll: &mut usize,
     focused: bool,
 ) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
     let entries = history_entries(store);
-    let visible = area.height.saturating_sub(2) as usize;
+    let visible = ((area.height.saturating_sub(2) as usize) / 2).max(1);
     if !entries.is_empty() {
         clamp_scroll(scroll, selected, visible, entries.len());
-    }
-    let range = if entries.len() > visible && visible > 0 {
-        format!(
-            "{}-{}/{}",
-            *scroll + 1,
-            (*scroll + visible).min(entries.len()),
-            entries.len()
-        )
     } else {
-        format!("{}", entries.len())
-    };
-    let title = format!(
-        "FREQUENCY · {}{}",
-        range,
-        if focused { " · active" } else { "" }
-    );
-    let inner = draw_card_frame(f, area, &title);
+        *scroll = 0;
+    }
 
+    let range = range_label(entries.len(), *scroll, visible);
+    let mut right = Vec::new();
+    if !range.is_empty() {
+        right.push(Span::styled(range, Style::default().fg(MUTED)));
+    }
+    let badge = entries.len().to_string();
+    draw_pane_header(
+        f,
+        Rect::new(area.x, area.y, area.width, 1),
+        if focused { ACCENT } else { GHOST },
+        "HISTORY",
+        Some(&badge),
+        focused,
+        right,
+    );
+
+    if area.height < 3 {
+        return;
+    }
+    let body = Rect::new(area.x, area.y + 2, area.width, area.height - 2);
     if entries.is_empty() {
         draw_empty_state(
             f,
-            inner,
+            body,
             "◎",
             "No history yet",
-            "Jump somewhere — this panel learns where you go",
+            "Jump somewhere — this space learns your routes",
         );
         return;
     }
 
-    let max = entries.first().map(|(_, s)| *s).unwrap_or(1.0);
     let sel = selected.min(entries.len() - 1);
-
-    let items: Vec<ListItem> = entries
+    for (row_idx, (idx, (path, _score))) in entries
         .iter()
         .enumerate()
         .skip(*scroll)
         .take(visible)
-        .map(|(i, (path, score))| {
-            let is_sel = i == sel;
-            let bg = if is_sel {
-                if focused {
-                    BG_SELECTED
-                } else {
-                    BG_SURFACE
-                }
+        .enumerate()
+    {
+        if (row_idx * 2) as u16 + 1 >= body.height {
+            break;
+        }
+        let is_sel = idx == sel;
+        let bg = if is_sel {
+            if focused {
+                BG_SELECTED
             } else {
-                BG_CARD
-            };
-            let stats = store.frecency.get(*path);
-            let visits = stats.map(|s| s.visits).unwrap_or(0);
-            let last = stats.map(|s| s.last).unwrap_or(0);
-            let missing = !PathBuf::from(path.as_str()).is_dir();
-            let short = shorten_path(&PathBuf::from(path.as_str()));
-            let pb = PathBuf::from(path.as_str());
-            let name = pb
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| path.to_string());
-            let parent = short
-                .rfind('/')
-                .map(|p| format!("{}/", &short[..p]))
-                .unwrap_or_default();
-            let bar = progress_meter(*score, max, 10);
-            let mut spans = vec![
-                Span::styled(
-                    if is_sel { "▎" } else { " " },
-                    Style::default().fg(RAIL).bg(bg),
-                ),
-                Span::styled(format!("{:>02} ", i + 1), Style::default().fg(GHOST).bg(bg)),
-                Span::styled(format!("{} ", bar), Style::default().fg(TEXT_DIM).bg(bg)),
-                Span::styled(
-                    format!("{:>5.0} ", score),
-                    Style::default().fg(ACCENT_SOFT).bg(bg),
-                ),
-                Span::styled(
-                    format!("{:>3}v ", visits),
-                    Style::default().fg(MUTED).bg(bg),
-                ),
-                Span::styled(
-                    format!("{:>4} ", format_time(last)),
-                    Style::default().fg(MUTED).bg(bg),
-                ),
-                Span::styled(parent, Style::default().fg(MUTED).bg(bg)),
-                Span::styled(
-                    name,
-                    if is_sel {
-                        Style::default()
-                            .fg(if focused { TEXT_BRIGHT } else { TEXT })
-                            .bg(bg)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(TEXT).bg(bg)
-                    },
-                ),
-            ];
-            if missing {
-                spans.push(Span::styled(
-                    "  missing",
-                    Style::default()
-                        .fg(GHOST)
-                        .bg(bg)
-                        .add_modifier(Modifier::BOLD),
-                ));
+                BG_HOVER
             }
-            ListItem::new(Line::from(spans)).style(Style::default().bg(bg))
-        })
-        .collect();
+        } else {
+            BG
+        };
+        let rail_color = if focused { ACCENT } else { BORDER_BRIGHT };
+        let rail = if is_sel {
+            Span::styled("▌ ", Style::default().fg(rail_color).bg(bg))
+        } else {
+            Span::styled("  ", Style::default().bg(bg))
+        };
+        let pb = PathBuf::from(path.as_str());
+        let (name, parent) = split_path(&pb);
+        let stats = store.frecency.get(*path);
+        let visits = stats.map(|s| s.visits).unwrap_or(0);
+        let last = stats.map(|s| s.last).unwrap_or(0);
+        let missing = !pb.is_dir();
 
-    f.render_widget(List::new(items), inner);
+        let name_style = if is_sel {
+            Style::default()
+                .fg(if focused { TEXT_BRIGHT } else { TEXT })
+                .bg(bg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(TEXT).bg(bg)
+        };
+        let mut first = vec![rail.clone(), Span::styled(name, name_style)];
+        if missing {
+            first.push(Span::styled(
+                "  missing",
+                Style::default()
+                    .fg(DANGER)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        let right1 = vec![Span::styled(
+            format_age(last),
+            Style::default()
+                .fg(if is_sel { TEXT_DIM } else { MUTED })
+                .bg(bg),
+        )];
+        let first_rect = Rect::new(area.x, body.y + (row_idx * 2) as u16, area.width, 1);
+        render_split_line(f, first_rect, first, right1, bg);
+
+        let right2 = if visits > 0 {
+            vec![Span::styled(
+                format!("{} visits", visits),
+                Style::default()
+                    .fg(if is_sel { TEXT_DIM } else { MUTED })
+                    .bg(bg),
+            )]
+        } else {
+            vec![]
+        };
+        let parent_budget = (area.width as usize)
+            .saturating_sub(spans_width(&right2) + 1)
+            .saturating_sub(2);
+        let second = vec![
+            rail,
+            Span::styled(
+                truncate_text(&parent, parent_budget),
+                Style::default()
+                    .fg(if is_sel { TEXT_DIM } else { MUTED })
+                    .bg(bg),
+            ),
+        ];
+        let second_rect = Rect::new(area.x, body.y + (row_idx * 2 + 1) as u16, area.width, 1);
+        render_split_line(f, second_rect, second, right2, bg);
+    }
 }
 
 fn draw_pins_panel(
@@ -465,78 +563,168 @@ fn draw_pins_panel(
     scroll: &mut usize,
     focused: bool,
 ) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
     let pins = pin_entries(store);
-    let visible = area.height.saturating_sub(2) as usize;
+    let visible = ((area.height.saturating_sub(2) as usize) / 2).max(1);
     if !pins.is_empty() {
         clamp_scroll(scroll, selected, visible, pins.len());
-    }
-    let range = if pins.len() > visible && visible > 0 {
-        format!(
-            "{}-{}/{}",
-            *scroll + 1,
-            (*scroll + visible).min(pins.len()),
-            pins.len()
-        )
     } else {
-        format!("{}", pins.len())
-    };
-    let title = format!("PINS · {}{}", range, if focused { " · active" } else { "" });
-    let inner = draw_card_frame(f, area, &title);
+        *scroll = 0;
+    }
 
+    let range = range_label(pins.len(), *scroll, visible);
+    let mut right = Vec::new();
+    if !range.is_empty() {
+        right.push(Span::styled(range, Style::default().fg(MUTED)));
+    }
+    let badge = pins.len().to_string();
+    draw_pane_header(
+        f,
+        Rect::new(area.x, area.y, area.width, 1),
+        if focused { PIN } else { GHOST },
+        "PINS",
+        Some(&badge),
+        focused,
+        right,
+    );
+
+    if area.height < 3 {
+        return;
+    }
+    let body = Rect::new(area.x, area.y + 2, area.width, area.height - 2);
     if pins.is_empty() {
-        draw_empty_state(f, inner, "@", "No pins", "jump --pin name");
+        draw_empty_state(
+            f,
+            body,
+            "◆",
+            "No pins",
+            "jump --pin NAME, or press ctrl+t in the jump TUI",
+        );
         return;
     }
 
     let sel = selected.min(pins.len() - 1);
-
-    let items: Vec<ListItem> = pins
+    for (row_idx, (idx, (name, path))) in pins
         .iter()
         .enumerate()
         .skip(*scroll)
         .take(visible)
-        .map(|(i, (name, path))| {
-            let is_sel = i == sel;
-            let bg = if is_sel {
-                if focused {
-                    BG_SELECTED
-                } else {
-                    BG_SURFACE
-                }
+        .enumerate()
+    {
+        if (row_idx * 2) as u16 + 1 >= body.height {
+            break;
+        }
+        let is_sel = idx == sel;
+        let bg = if is_sel {
+            if focused {
+                BG_SELECTED
             } else {
-                BG_CARD
-            };
-            let short = shorten_path(&PathBuf::from(path.as_str()));
-            let exists = PathBuf::from(path.as_str()).is_dir();
-            ListItem::new(Line::from(vec![
-                Span::styled(
-                    if is_sel { "▎" } else { " " },
-                    Style::default().fg(RAIL).bg(bg),
-                ),
-                Span::styled(
-                    format!(" @{:<8} ", name),
-                    Style::default()
-                        .fg(TEXT_BRIGHT)
-                        .bg(bg)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled("→ ", Style::default().fg(GHOST).bg(bg)),
-                Span::styled(
-                    if exists {
-                        short
-                    } else {
-                        format!("{}  missing", short)
-                    },
-                    if is_sel {
-                        Style::default().fg(TEXT_BRIGHT).bg(bg)
-                    } else {
-                        Style::default().fg(TEXT_DIM).bg(bg)
-                    },
-                ),
-            ]))
-            .style(Style::default().bg(bg))
-        })
-        .collect();
+                BG_HOVER
+            }
+        } else {
+            BG
+        };
+        let rail_color = if focused { PIN } else { BORDER_BRIGHT };
+        let rail = if is_sel {
+            Span::styled("▌ ", Style::default().fg(rail_color).bg(bg))
+        } else {
+            Span::styled("  ", Style::default().bg(bg))
+        };
+        let pb = PathBuf::from(path.as_str());
+        let (_, parent) = split_path(&pb);
+        let short = shorten_path(&pb);
+        let exists = pb.is_dir();
+        let visits = store
+            .frecency
+            .get(path.as_str())
+            .map(|s| s.visits)
+            .unwrap_or(0);
 
-    f.render_widget(List::new(items), inner);
+        let first = vec![
+            rail.clone(),
+            Span::styled(
+                format!("@{}", name),
+                Style::default().fg(PIN).bg(bg).add_modifier(Modifier::BOLD),
+            ),
+        ];
+        let right1 = if exists {
+            vec![]
+        } else {
+            vec![Span::styled(
+                "missing",
+                Style::default()
+                    .fg(DANGER)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            )]
+        };
+        let first_rect = Rect::new(area.x, body.y + (row_idx * 2) as u16, area.width, 1);
+        render_split_line(f, first_rect, first, right1, bg);
+
+        let right2 = if visits > 0 {
+            vec![Span::styled(
+                format!("{} visits", visits),
+                Style::default()
+                    .fg(if is_sel { TEXT_DIM } else { MUTED })
+                    .bg(bg),
+            )]
+        } else {
+            vec![]
+        };
+        let path_budget = (area.width as usize)
+            .saturating_sub(spans_width(&right2) + 1)
+            .saturating_sub(2);
+        let display_path = if short.is_empty() { parent } else { short };
+        let second = vec![
+            rail,
+            Span::styled(
+                truncate_text(&display_path, path_budget),
+                Style::default()
+                    .fg(if is_sel { TEXT_DIM } else { MUTED })
+                    .bg(bg),
+            ),
+        ];
+        let second_rect = Rect::new(area.x, body.y + (row_idx * 2 + 1) as u16, area.width, 1);
+        render_split_line(f, second_rect, second, right2, bg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::VisitStats;
+    use ratatui::{backend::TestBackend, Terminal};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn dashboard_draws_empty_and_populated_states() {
+        let mut state = DashboardState::default();
+        let mut term = Terminal::new(TestBackend::new(100, 26)).unwrap();
+        let empty = Store::default();
+        term.draw(|f| draw_list(f, &empty, &mut state)).unwrap();
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut store = Store::default();
+        store.frecency.insert(
+            "/tmp/project".into(),
+            VisitStats {
+                visits: 4,
+                last: now,
+            },
+        );
+        store.pins.insert("work".into(), "/tmp/project".into());
+        store.prev = Some("/tmp".into());
+        term.draw(|f| draw_list(f, &store, &mut state)).unwrap();
+
+        state.focus_pins = true;
+        term.draw(|f| draw_list(f, &store, &mut state)).unwrap();
+
+        let mut narrow = Terminal::new(TestBackend::new(70, 20)).unwrap();
+        narrow.draw(|f| draw_list(f, &store, &mut state)).unwrap();
+    }
 }

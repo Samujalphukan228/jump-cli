@@ -1,15 +1,17 @@
-// src/ui/chrome.rs — VOID design system primitives
+// src/ui/chrome.rs — Midnight design system primitives
 
 use ratatui::{
-    layout::{Alignment, Margin, Rect},
+    layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Paragraph},
+    widgets::{Block, BorderType, Borders, Paragraph},
     Frame,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::*;
+
+pub const MAX_CONTENT_WIDTH: u16 = 104;
 
 pub struct Hint<'a> {
     pub key: &'a str,
@@ -20,8 +22,12 @@ pub fn clear(f: &mut Frame, area: Rect) {
     f.render_widget(Block::default().style(Style::default().bg(BG)), area);
 }
 
-pub fn inset(area: Rect, h: u16, v: u16) -> Rect {
-    area.inner(Margin::new(h, v))
+/// Center the interface in a calm, fixed-width column on wide terminals.
+pub fn content_shell(area: Rect) -> Rect {
+    let width = area.width.min(MAX_CONTENT_WIDTH);
+    let x = area.x + area.width.saturating_sub(width) / 2;
+    let pad = if width > 48 { 2 } else { 1 };
+    Rect::new(x + pad, area.y, width.saturating_sub(pad * 2), area.height)
 }
 
 pub fn spinner(tick: u64) -> &'static str {
@@ -38,260 +44,255 @@ pub fn cursor_blink() -> bool {
         .is_multiple_of(2)
 }
 
-pub fn progress_meter(value: f64, max: f64, width: usize) -> String {
-    let filled = ((value / max.max(0.001)) * width as f64).round() as usize;
-    let filled = filled.min(width);
-    format!(
-        "{}{}",
-        "█".repeat(filled),
-        "░".repeat(width.saturating_sub(filled))
-    )
+pub fn spans_width(spans: &[Span<'_>]) -> usize {
+    spans.iter().map(|s| s.content.chars().count()).sum()
 }
 
-pub fn draw_brand_bar(
+pub fn truncate_text(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    if max_chars == 1 {
+        return "…".to_string();
+    }
+    let mut out: String = text.chars().take(max_chars - 1).collect();
+    out.push('…');
+    out
+}
+
+pub fn draw_box(f: &mut Frame, area: Rect, fill: Color, border: Color) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(border))
+        .style(Style::default().bg(fill));
+    f.render_widget(block, area);
+}
+
+/// Render a single row with left content clipped safely away from right-aligned meta.
+pub fn render_split_line(
     f: &mut Frame,
     area: Rect,
-    product: &str,
-    context: &str,
-    badge: Option<&str>,
+    left: Vec<Span<'static>>,
+    right: Vec<Span<'static>>,
+    bg: Color,
 ) {
-    let mut spans = vec![
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    f.render_widget(Block::default().style(Style::default().bg(bg)), area);
+
+    let right_w = spans_width(&right);
+    let left_w = if right.is_empty() {
+        area.width as usize
+    } else {
+        (area.width as usize).saturating_sub(right_w + 1)
+    };
+
+    if left_w > 0 {
+        let left_rect = Rect::new(area.x, area.y, left_w as u16, 1);
+        f.render_widget(
+            Paragraph::new(Line::from(left)).style(Style::default().bg(bg)),
+            left_rect,
+        );
+    }
+    if right_w > 0 && right_w <= area.width as usize {
+        let right_rect = Rect::new(
+            area.x + area.width - right_w as u16,
+            area.y,
+            right_w as u16,
+            1,
+        );
+        f.render_widget(
+            Paragraph::new(Line::from(right))
+                .style(Style::default().bg(bg))
+                .alignment(Alignment::Right),
+            right_rect,
+        );
+    }
+}
+
+pub fn draw_top_bar(f: &mut Frame, area: Rect, section: &str, right: &str) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let right_text = truncate_text(right, 24);
+    let right_w = right_text.chars().count();
+    let show_right = right_w > 0 && area.width as usize >= right_w + 20;
+    let left_budget = if show_right {
+        area.width as usize - right_w - 3
+    } else {
+        area.width as usize
+    };
+
+    let brand = " jump ";
+    let brand_w = brand.chars().count();
+    let section_budget = left_budget.saturating_sub(brand_w + 2);
+    let section_text = truncate_text(section, section_budget);
+
+    let left = vec![
         Span::styled(
-            product,
+            brand,
             Style::default()
-                .fg(TEXT_BRIGHT)
+                .fg(BG)
+                .bg(ACCENT)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled("  ·  ", Style::default().fg(GHOST)),
-        Span::styled(context, Style::default().fg(MUTED)),
+        Span::raw("  "),
+        Span::styled(section_text, Style::default().fg(TEXT_DIM)),
+    ];
+    let right_spans = if show_right {
+        vec![Span::styled(right_text, Style::default().fg(GHOST))]
+    } else {
+        vec![]
+    };
+    render_split_line(f, area, left, right_spans, BG);
+}
+
+pub fn draw_vertical_rule(f: &mut Frame, area: Rect) {
+    for y in 0..area.height {
+        f.render_widget(
+            Paragraph::new(Span::styled("│", Style::default().fg(BORDER))),
+            Rect::new(area.x, area.y + y, 1, 1),
+        );
+    }
+}
+
+pub fn draw_pane_header(
+    f: &mut Frame,
+    area: Rect,
+    dot: Color,
+    title: &str,
+    badge: Option<&str>,
+    focused: bool,
+    right: Vec<Span<'static>>,
+) {
+    let title_color = if focused { TEXT_BRIGHT } else { TEXT_DIM };
+    let mut left = vec![
+        Span::styled("●", Style::default().fg(dot)),
+        Span::raw(" "),
+        Span::styled(
+            title.to_uppercase(),
+            Style::default()
+                .fg(title_color)
+                .add_modifier(Modifier::BOLD),
+        ),
     ];
     if let Some(b) = badge {
-        let pad = area
-            .width
-            .saturating_sub((product.len() + context.len() + b.len() + 7) as u16);
-        if pad > 0 {
-            spans.push(Span::raw(" ".repeat(pad as usize)));
-        }
-        spans.push(Span::styled(b, Style::default().fg(GHOST)));
-    }
-    f.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::default().bg(BG_SURFACE)),
-        area,
-    );
-}
-
-pub fn draw_rule(f: &mut Frame, area: Rect) {
-    let w = area.width as usize;
-    if w == 0 {
-        return;
-    }
-    f.render_widget(
-        Paragraph::new(Span::styled("─".repeat(w), Style::default().fg(RULE))),
-        area,
-    );
-}
-
-pub fn draw_section_head(f: &mut Frame, area: Rect, left: &str, right: &str) {
-    let w = area.width as usize;
-    let gap = w.saturating_sub(left.len() + right.len() + 2);
-    let line = if gap > 2 {
-        format!("{} {} {}", left, "·".repeat(gap.min(48)), right)
-    } else {
-        format!("{}  {}", left, right)
-    };
-    f.render_widget(
-        Paragraph::new(Span::styled(line, Style::default().fg(GHOST))),
-        area,
-    );
-}
-
-pub fn draw_command_field(
-    f: &mut Frame,
-    area: Rect,
-    icon: &str,
-    input: &str,
-    cursor: usize,
-    placeholder: &str,
-    spinner_tick: Option<u64>,
-) {
-    draw_rounded_frame(f, area, BG_INSET);
-
-    let inner = area.inner(Margin::new(2, 1));
-    if inner.height == 0 || inner.width < 4 {
-        return;
-    }
-
-    let blink = cursor_blink();
-    let cursor_ch = if blink { "▍" } else { " " };
-    let searching = spinner_tick.is_some();
-    let status = if let Some(tick) = spinner_tick {
-        spinner(tick)
-    } else if input.is_empty() {
-        "○"
-    } else {
-        "●"
-    };
-
-    let before = &input[..cursor.min(input.len())];
-    let after = &input[cursor.min(input.len())..];
-
-    let mut spans = vec![
-        Span::styled(
-            format!("{} ", status),
-            Style::default()
-                .fg(if searching { ACCENT_SOFT } else { TEXT_DIM })
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(format!("{} ", icon), Style::default().fg(GHOST)),
-    ];
-
-    if input.is_empty() && !searching {
-        spans.push(Span::styled(placeholder, Style::default().fg(MUTED)));
-        if blink {
-            spans.push(Span::styled(
-                cursor_ch,
-                Style::default().fg(TEXT).bg(BG_SELECTED),
-            ));
-        }
-    } else {
-        spans.push(Span::styled(before, Style::default().fg(TEXT_BRIGHT)));
-        spans.push(Span::styled(
-            cursor_ch,
-            Style::default().fg(TEXT).bg(BG_SELECTED),
+        left.push(Span::raw(" "));
+        left.push(Span::styled(
+            format!(" {} ", b),
+            Style::default().fg(TEXT_DIM).bg(BG_CARD),
         ));
-        spans.push(Span::styled(after, Style::default().fg(TEXT_BRIGHT)));
     }
-
-    f.render_widget(Paragraph::new(Line::from(spans)), inner);
+    render_split_line(f, area, left, right, BG);
 }
 
-pub fn draw_rounded_frame(f: &mut Frame, area: Rect, fill: Color) {
-    if area.width < 2 || area.height < 2 {
-        f.render_widget(Block::default().style(Style::default().bg(fill)), area);
+pub fn draw_hint_bar(f: &mut Frame, area: Rect, hints: &[Hint], trail: Option<(&str, Color)>) {
+    if area.width == 0 || area.height == 0 {
         return;
     }
+    let sep_w = 1usize;
+    let total_hints: usize = hints
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let own = h.key.chars().count() + 2 + 1 + h.label.chars().count();
+            own + if i == 0 { 0 } else { sep_w }
+        })
+        .sum();
 
-    let w = area.width as usize;
-    let top = format!("╭{}╮", "─".repeat(w.saturating_sub(2)));
-    let bot = format!("╰{}╯", "─".repeat(w.saturating_sub(2)));
-    let side = "│";
-
-    f.render_widget(
-        Paragraph::new(Span::styled(top, Style::default().fg(BORDER_DIM).bg(fill))),
-        Rect::new(area.x, area.y, area.width, 1),
-    );
-    for row in 1..area.height.saturating_sub(1) {
-        let y = area.y + row;
-        f.render_widget(
-            Paragraph::new(Span::styled(side, Style::default().fg(BORDER_DIM).bg(fill))),
-            Rect::new(area.x, y, 1, 1),
-        );
-        if w > 2 {
-            f.render_widget(
-                Block::default().style(Style::default().bg(fill)),
-                Rect::new(area.x + 1, y, area.width - 2, 1),
-            );
+    let mut trail_owned: Option<(String, Color)> = None;
+    if let Some((text, color)) = trail {
+        let room = (area.width as usize).saturating_sub(total_hints + 2);
+        if room >= 12 {
+            trail_owned = Some((truncate_text(text, room), color));
         }
-        f.render_widget(
-            Paragraph::new(Span::styled(side, Style::default().fg(BORDER_DIM).bg(fill))),
-            Rect::new(area.x + area.width - 1, y, 1, 1),
-        );
     }
-    f.render_widget(
-        Paragraph::new(Span::styled(bot, Style::default().fg(BORDER_DIM).bg(fill))),
-        Rect::new(area.x, area.y + area.height - 1, area.width, 1),
-    );
-}
+    let trail_w = trail_owned
+        .as_ref()
+        .map(|(t, _)| t.chars().count())
+        .unwrap_or(0);
+    let left_w = area.width.saturating_sub((trail_w + 2) as u16);
 
-pub fn draw_card_frame(f: &mut Frame, area: Rect, title: &str) -> Rect {
-    draw_rounded_frame(f, area, BG_CARD);
-    if area.height < 3 || area.width < 4 {
-        return area;
-    }
-    let title_area = Rect::new(area.x + 2, area.y, area.width.saturating_sub(4), 1);
-    f.render_widget(
-        Paragraph::new(Span::styled(
-            format!(" {} ", title),
-            Style::default().fg(TEXT_DIM).add_modifier(Modifier::BOLD),
-        )),
-        title_area,
-    );
-    Rect::new(
-        area.x + 2,
-        area.y + 1,
-        area.width.saturating_sub(4),
-        area.height.saturating_sub(2),
-    )
-}
-
-pub fn draw_hint_bar(f: &mut Frame, area: Rect, hints: &[Hint], trail: Option<&str>) {
-    let mut spans: Vec<Span> = Vec::new();
-    for (i, h) in hints.iter().enumerate() {
+    let mut left_spans: Vec<Span> = Vec::new();
+    let mut used = 0usize;
+    for (i, hint) in hints.iter().enumerate() {
+        let item_w = hint.key.chars().count() + 2 + 1 + hint.label.chars().count();
+        let sep = if i == 0 { 0 } else { sep_w };
+        if used + sep + item_w > left_w as usize {
+            break;
+        }
         if i > 0 {
-            spans.push(Span::styled("   ", Style::default().fg(GHOST)));
+            left_spans.push(Span::raw(" "));
+            used += sep_w;
         }
-        spans.push(Span::styled(
-            h.key,
-            Style::default()
-                .fg(TEXT_BRIGHT)
-                .add_modifier(Modifier::BOLD),
+        left_spans.push(Span::styled(
+            format!(" {} ", hint.key),
+            Style::default().fg(TEXT_DIM).bg(BG_CARD),
         ));
-        spans.push(Span::styled(
-            format!(" {}", h.label),
-            Style::default().fg(MUTED),
-        ));
+        left_spans.push(Span::raw(" "));
+        left_spans.push(Span::styled(hint.label, Style::default().fg(MUTED)));
+        used += item_w;
     }
-    if let Some(t) = trail {
-        spans.push(Span::styled("    ", Style::default()));
-        spans.push(Span::styled(t, Style::default().fg(GHOST)));
-    }
-    f.render_widget(
-        Paragraph::new(Line::from(spans))
-            .style(Style::default().bg(BG_SURFACE))
-            .alignment(Alignment::Left),
-        area,
-    );
-}
 
-pub fn idx_span(i: usize, selected: bool) -> Span<'static> {
-    if selected {
-        Span::styled(
-            format!("{:>02} ", i + 1),
-            Style::default()
-                .fg(TEXT_BRIGHT)
-                .add_modifier(Modifier::BOLD),
-        )
-    } else {
-        Span::styled(format!("{:>02} ", i + 1), Style::default().fg(GHOST))
+    if left_w > 0 {
+        f.render_widget(
+            Paragraph::new(Line::from(left_spans)).style(Style::default().bg(BG)),
+            Rect::new(area.x, area.y, left_w, 1),
+        );
     }
-}
-
-pub fn rail_span(selected: bool) -> Span<'static> {
-    if selected {
-        Span::styled("▎", Style::default().fg(RAIL).add_modifier(Modifier::BOLD))
-    } else {
-        Span::styled(" ", Style::default())
+    if let Some((text, color)) = trail_owned {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(text, Style::default().fg(color))))
+                .style(Style::default().bg(BG))
+                .alignment(Alignment::Right),
+            Rect::new(
+                area.x + area.width - trail_w as u16,
+                area.y,
+                trail_w as u16,
+                1,
+            ),
+        );
     }
 }
 
 pub fn draw_empty_state(f: &mut Frame, area: Rect, glyph: &str, title: &str, subtitle: &str) {
-    let inner = inset(area, 2, 1);
-    let lines = vec![
-        Line::from(""),
-        Line::from(vec![Span::styled(
-            format!("  {}  ", glyph),
-            Style::default().fg(TEXT_DIM),
-        )]),
-        Line::from(vec![Span::styled(
-            format!("  {}", title),
-            Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
-        )]),
-        Line::from(vec![Span::styled(
-            format!("  {}", subtitle),
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let mut lines: Vec<Line> = Vec::new();
+    if area.height >= 4 {
+        lines.push(Line::from(""));
+    }
+    lines.push(Line::from(Span::styled(
+        glyph.to_string(),
+        Style::default().fg(ACCENT_DIM).add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::from(Span::styled(
+        truncate_text(title, area.width.saturating_sub(2) as usize),
+        Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+    )));
+    if area.height >= 3 {
+        lines.push(Line::from(Span::styled(
+            truncate_text(subtitle, area.width.saturating_sub(2) as usize),
             Style::default().fg(MUTED),
-        )]),
-    ];
-    f.render_widget(Paragraph::new(lines), inner);
+        )));
+    }
+
+    let content_h = lines.len() as u16;
+    let y = area.y + area.height.saturating_sub(content_h) / 2;
+    let rect = Rect::new(area.x, y, area.width, content_h.min(area.height));
+    f.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(BG))
+            .alignment(Alignment::Center),
+        rect,
+    );
 }
 
 pub fn draw_scroll_track(
@@ -309,12 +310,12 @@ pub fn draw_scroll_track(
     let top = ((scroll_offset as f64 / total as f64) * th) as u16;
 
     for y in 0..track.height {
-        let ch = if y >= top && y < top.saturating_add(thumb) {
-            "┃"
+        let active = y >= top && y < top.saturating_add(thumb);
+        let (ch, color) = if active {
+            ("┃", ACCENT_DIM)
         } else {
-            "│"
+            ("│", BORDER)
         };
-        let color = if ch == "┃" { TEXT_DIM } else { BORDER_DIM };
         f.render_widget(
             Paragraph::new(Span::styled(ch, Style::default().fg(color))),
             Rect::new(track.x, track.y + y, 1, 1),
@@ -322,33 +323,60 @@ pub fn draw_scroll_track(
     }
 }
 
-pub fn draw_jump_success(f: &mut Frame, area: Rect, parent: &str, name: &str) {
+pub fn draw_jump_success(f: &mut Frame, area: Rect, name: &str, path: &str) {
     clear(f, area);
-    let card_h = 7u16;
-    let card_w = 60u16.min(area.width.saturating_sub(4));
+    if area.width < 16 || area.height < 5 {
+        f.render_widget(
+            Paragraph::new(Line::from(format!("→ {}", name)))
+                .style(Style::default().fg(ACCENT_BRIGHT).bg(BG))
+                .alignment(Alignment::Center),
+            area,
+        );
+        return;
+    }
+
+    let card_w = 64u16.min(area.width.saturating_sub(4)).max(16);
+    let card_h = 7u16.min(area.height.saturating_sub(2)).max(5);
     let x = area.x + (area.width.saturating_sub(card_w)) / 2;
     let y = area.y + (area.height.saturating_sub(card_h)) / 2;
     let card = Rect::new(x, y, card_w, card_h);
+    draw_box(f, card, BG_SURFACE, BORDER_BRIGHT);
 
-    draw_rounded_frame(f, card, BG_CARD);
-    let inner = card.inner(Margin::new(3, 2));
-    f.render_widget(
-        Paragraph::new(vec![
-            Line::from(vec![Span::styled(
-                "  JUMPED",
+    let inner_w = card_w.saturating_sub(6) as usize;
+    let lines = vec![
+        Line::from(vec![
+            Span::styled(
+                " ✓ ",
+                Style::default()
+                    .fg(BG)
+                    .bg(SUCCESS)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "  JUMPING TO",
                 Style::default().fg(GHOST).add_modifier(Modifier::BOLD),
-            )]),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled(parent, Style::default().fg(MUTED)),
-                Span::styled(
-                    name,
-                    Style::default()
-                        .fg(TEXT_BRIGHT)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ]),
+            ),
         ]),
-        inner,
+        Line::from(""),
+        Line::from(Span::styled(
+            truncate_text(name, inner_w),
+            Style::default()
+                .fg(TEXT_BRIGHT)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            truncate_text(path, inner_w),
+            Style::default().fg(MUTED),
+        )),
+    ];
+
+    f.render_widget(
+        Paragraph::new(lines),
+        Rect::new(
+            card.x + 3,
+            card.y + 1,
+            card.width.saturating_sub(6),
+            card.height.saturating_sub(2),
+        ),
     );
 }

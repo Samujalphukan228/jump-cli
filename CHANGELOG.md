@@ -2,6 +2,20 @@
 
 All notable changes to `jump-cli` are documented here.
 
+## [0.6.0] - 2026-12-20
+
+### Changed
+
+- Complete TUI remodel with the **Midnight** design system: deep-ink palette, azure accent, and amber pins.
+- Centered fixed-width (104-column) layout with a brand pill top bar, rounded search field with a live scope/pin/search status chip, open results canvas with highlighted matched characters, sidebar pins/recent panes, and keycap footer hints.
+- Redesigned `--list` dashboard with two-line history/pin rows, responsive split panes, focused-pane styling, and clearer status footer.
+- Redesigned jump flash card and centered empty/searching placeholders; tiny terminals fall back to a compact single-column layout.
+- Version bumped to `0.6.0`.
+
+### Fixed
+
+- Pin lists now respond to arrow/PageUp/PageDown navigation and mouse row selection by deriving the visible count from the active pins view.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added
