@@ -36,28 +36,31 @@ pub struct VisitStats {
     pub last: u64,
 }
 
+impl VisitStats {
+    pub fn frecency_score(&self, now: u64) -> f64 {
+        let age_days = (now.saturating_sub(self.last)) as f64 / 86400.0;
+        let decay = if age_days < 1.0 {
+            4.0
+        } else if age_days < 7.0 {
+            2.0
+        } else if age_days < 30.0 {
+            0.5
+        } else {
+            0.25
+        };
+        self.visits as f64 * decay
+    }
+}
+
 /// Compute frecency for a path from a stats map at a given timestamp.
 pub fn frecency_score_for(
     map: &HashMap<String, VisitStats>,
     path: &str,
     now: u64,
 ) -> f64 {
-    match map.get(path) {
-        None => 0.0,
-        Some(s) => {
-            let age_days = (now.saturating_sub(s.last)) as f64 / 86400.0;
-            let decay = if age_days < 1.0 {
-                4.0
-            } else if age_days < 7.0 {
-                2.0
-            } else if age_days < 30.0 {
-                0.5
-            } else {
-                0.25
-            };
-            s.visits as f64 * decay
-        }
-    }
+    map.get(path)
+        .map(|s| s.frecency_score(now))
+        .unwrap_or(0.0)
 }
 
 pub struct StoreLock {
@@ -271,21 +274,6 @@ impl Store {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        match self.frecency.get(path) {
-            None => 0.0,
-            Some(s) => {
-                let age_days = (now.saturating_sub(s.last)) as f64 / 86400.0;
-                let decay = if age_days < 1.0 {
-                    4.0
-                } else if age_days < 7.0 {
-                    2.0
-                } else if age_days < 30.0 {
-                    0.5
-                } else {
-                    0.25
-                };
-                s.visits as f64 * decay
-            }
-        }
+        frecency_score_for(&self.frecency, path, now)
     }
 }

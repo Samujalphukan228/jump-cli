@@ -100,16 +100,11 @@ impl App {
     }
 
     pub fn frecency_score(&self, path: &str) -> f64 {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        match self.frecency.get(path) {
-            None => 0.0,
-            Some(s) => {
-                let age = (now.saturating_sub(s.last)) as f64 / 86400.0;
-                let decay = if age < 1.0 { 4.0 } else if age < 7.0 { 2.0 }
-                    else if age < 30.0 { 0.5 } else { 0.25 };
-                s.visits as f64 * decay
-            }
-        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        crate::store::frecency_score_for(&self.frecency, path, now)
     }
 
     pub fn adjust_scroll(&mut self, h: usize) {
