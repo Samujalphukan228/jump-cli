@@ -31,25 +31,86 @@ pub fn rank_name(name_lower: &str, query: &str) -> u8 {
     }
 }
 
+/// Score how well `query` matches `name_lower` as a fuzzy subsequence.
+/// Higher is better; returns None when `query` is not a subsequence.
+pub fn fuzzy_score(name_lower: &str, query: &str) -> Option<i64> {
+    let q: Vec<char> = query.to_lowercase().chars().collect();
+    if q.is_empty() {
+        return Some(0);
+    }
+    let chars: Vec<char> = name_lower.chars().collect();
+    let is_boundary = |idx: usize| -> bool {
+        if idx == 0 {
+            return true;
+        }
+        matches!(chars[idx - 1], '-' | '_' | '.' | ' ' | '/')
+    };
+
+    let mut positions = Vec::with_capacity(q.len());
+    let mut qi = 0usize;
+    for (i, &ch) in chars.iter().enumerate() {
+        if qi < q.len() && ch == q[qi] {
+            positions.push(i);
+            qi += 1;
+            if qi == q.len() {
+                break;
+            }
+        }
+    }
+    if qi < q.len() {
+        return None;
+    }
+
+    let first = positions[0];
+    let mut score: i64 = 200 - first as i64 * 4;
+    if first == 0 {
+        score += 40;
+    }
+    for (k, &pos) in positions.iter().enumerate() {
+        if is_boundary(pos) {
+            score += 25;
+        }
+        if k > 0 {
+            let gap = pos.saturating_sub(positions[k - 1] + 1) as i64;
+            if gap == 0 {
+                score += 18; // consecutive characters
+            } else {
+                score -= (gap * 3).min(60);
+            }
+        }
+    }
+    Some(score)
+}
+
+/// Quality score combining rank category with fuzzy/consecutive/boundary bonuses.
+pub fn match_quality(name_lower: &str, query: &str) -> i64 {
+    let q = query.to_lowercase();
+    if q.is_empty() {
+        return 0;
+    }
+    if *name_lower == q {
+        return 100_000;
+    }
+    if let Some(rest) = name_lower.strip_prefix(&q) {
+        let boundary = if rest.starts_with(['-', '_', '.', ' ', '/']) { 50 } else { 0 };
+        return 80_000 + q.chars().count() as i64 * 20 + boundary;
+    }
+    if let Some(pos) = name_lower.find(&q) {
+        let boundary = if pos == 0 || matches!(name_lower.as_bytes()[pos - 1], b'-' | b'_' | b'.' | b' ' | b'/') {
+            40
+        } else {
+            0
+        };
+        return 50_000 - pos as i64 * 10 + boundary;
+    }
+    fuzzy_score(name_lower, &q).map(|s| 10_000 + s).unwrap_or(i64::MIN)
+}
+
 pub fn matches_fuzzy(name_lower: &str, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
-    let query_lower = query.to_lowercase();
-    let initials: String = name_lower
-        .split(|c: char| c == '-' || c == '_')
-        .filter_map(|seg| seg.chars().next())
-        .collect();
-    if initials.contains(&query_lower) {
-        return true;
-    }
-    let mut qchars = query_lower.chars().peekable();
-    for ch in name_lower.chars() {
-        if qchars.peek().map(|q| *q == ch).unwrap_or(false) {
-            qchars.next();
-        }
-    }
-    qchars.peek().is_none()
+    fuzzy_score(name_lower, query).is_some()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -241,6 +302,19 @@ fn sort_matches(matches: &mut Vec<PathBuf>, name_query: &str, frecency: &HashMap
         if ra != rb {
             return ra.cmp(&rb);
         }
+        let name_a = a
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let name_b = b
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let sa = match_quality(&name_a, name_query);
+        let sb = match_quality(&name_b, name_query);
+        if sa != sb {
+            return sb.cmp(&sa);
+        }
         let fa = crate::store::frecency_score_for(frecency, &a.to_string_lossy(), now);
         let fb = crate::store::frecency_score_for(frecency, &b.to_string_lossy(), now);
         fb.partial_cmp(&fa)
@@ -275,6 +349,17 @@ pub fn merge_local_first(
     merged.sort_by(|(ga, a), (gb, b)| {
         ga.cmp(gb)
             .then_with(|| match_rank(a, &name_query).cmp(&match_rank(b, &name_query)))
+            .then_with(|| {
+                let na = a
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                let nb = b
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                match_quality(&nb, &name_query).cmp(&match_quality(&na, &name_query))
+            })
             .then_with(|| {
                 let fa = crate::store::frecency_score_for(frecency, &a.to_string_lossy(), now);
                 let fb = crate::store::frecency_score_for(frecency, &b.to_string_lossy(), now);
