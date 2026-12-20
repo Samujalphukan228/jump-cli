@@ -32,6 +32,10 @@ pub struct Cli {
     #[arg(long)]
     pub respect_gitignore: bool,
 
+    /// Include hidden directories (except known metadata folders)
+    #[arg(long)]
+    pub hidden: bool,
+
     #[arg(short, long)]
     pub output: Option<PathBuf>,
 

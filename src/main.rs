@@ -158,6 +158,7 @@ fn main() {
         local_depth,
         cli.depth,
         cli.respect_gitignore,
+        cli.hidden,
         &store,
     ) {
         Ok(Some(p)) => p,

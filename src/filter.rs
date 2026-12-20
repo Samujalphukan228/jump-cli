@@ -3,8 +3,8 @@
 use crate::config::SKIP_DIRS;
 use std::path::Path;
 
-pub fn should_skip_dir(name: &str) -> bool {
-    if name.starts_with('.') {
+pub fn should_skip_dir(name: &str, include_hidden: bool) -> bool {
+    if name.starts_with('.') && !include_hidden {
         return true;
     }
     let name_lower = name.to_lowercase();

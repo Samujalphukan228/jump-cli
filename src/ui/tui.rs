@@ -22,6 +22,7 @@ fn spawn_search(
     local_depth: usize,
     depth: usize,
     respect_gitignore: bool,
+    hidden: bool,
     frecency: HashMap<String, VisitStats>,
     tx: Arc<Mutex<Option<SearchResults>>>,
     gen: u64,
@@ -37,6 +38,7 @@ fn spawn_search(
                 &query,
                 local_depth,
                 respect_gitignore,
+                hidden,
                 &frecency,
                 Some(&cancelled),
             )
@@ -58,6 +60,7 @@ fn spawn_search(
             &query,
             depth,
             respect_gitignore,
+            hidden,
             &frecency,
             Some(&cancelled),
             |snapshot| {
@@ -120,6 +123,7 @@ pub fn run_tui(
     local_depth: usize,
     depth: usize,
     respect_gitignore: bool,
+    hidden: bool,
     store: &Store,
 ) -> std::io::Result<Option<PathBuf>> {
     let mut terminal = tui_init()?;
@@ -143,6 +147,7 @@ pub fn run_tui(
             local_depth,
             depth,
             respect_gitignore,
+            hidden,
             store.frecency.clone(),
             Arc::clone(&slot),
             g,
@@ -185,6 +190,7 @@ pub fn run_tui(
                     local_depth,
                     depth,
                     respect_gitignore,
+                    hidden,
                     store.frecency.clone(),
                     Arc::clone(&slot),
                     g,

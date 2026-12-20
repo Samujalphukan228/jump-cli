@@ -137,30 +137,13 @@ pub fn parse_query(query: &str) -> QueryParts {
     }
 }
 
-#[allow(dead_code)]
-pub fn search(
-    root: &PathBuf,
-    query: &str,
-    max_depth: usize,
-    respect_gitignore: bool,
-    frecency: &HashMap<String, VisitStats>,
-) -> Vec<PathBuf> {
-    search_with_cancel(
-        root,
-        query,
-        max_depth,
-        respect_gitignore,
-        frecency,
-        None,
-    )
-}
-
 /// Search directories, aborting promptly when `cancel` returns true.
 pub fn search_with_cancel(
     root: &PathBuf,
     query: &str,
     max_depth: usize,
     respect_gitignore: bool,
+    hidden: bool,
     frecency: &HashMap<String, VisitStats>,
     cancel: Option<&dyn Fn() -> bool>,
 ) -> Vec<PathBuf> {
@@ -169,6 +152,7 @@ pub fn search_with_cancel(
         query,
         max_depth,
         respect_gitignore,
+        hidden,
         frecency,
         cancel,
         None,
@@ -181,6 +165,7 @@ pub fn search_streaming<F>(
     query: &str,
     max_depth: usize,
     respect_gitignore: bool,
+    hidden: bool,
     frecency: &HashMap<String, VisitStats>,
     cancel: Option<&dyn Fn() -> bool>,
     mut on_progress: F,
@@ -193,6 +178,7 @@ where
         query,
         max_depth,
         respect_gitignore,
+        hidden,
         frecency,
         cancel,
         Some(&mut on_progress),
@@ -204,6 +190,7 @@ fn search_inner(
     query: &str,
     max_depth: usize,
     respect_gitignore: bool,
+    hidden: bool,
     frecency: &HashMap<String, VisitStats>,
     cancel: Option<&dyn Fn() -> bool>,
     mut progress: Option<&mut dyn FnMut(&[PathBuf])>,
@@ -227,8 +214,9 @@ fn search_inner(
         .ignore(respect_gitignore)
         .parents(respect_gitignore)
         .require_git(false);
+    let include_hidden = hidden;
 
-    builder.filter_entry(|e| {
+    builder.filter_entry(move |e| {
         if e.depth() == 0 {
             return true;
         }
@@ -236,7 +224,7 @@ fn search_inner(
             return false;
         }
         let name = e.file_name().to_string_lossy();
-        if should_skip_dir(&name) {
+        if should_skip_dir(&name, include_hidden) {
             return false;
         }
         if is_build_artifact(e.path(), &name) {
