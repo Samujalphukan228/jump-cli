@@ -18,6 +18,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     clear(f, area);
 
     app.clamp_selected();
+    app.clamp_side_selected();
+    app.layout.side = Rect::default();
+    app.layout.side_row_height = 1;
     let shell = content_shell(area);
     if shell.width < 20 || shell.height < 6 {
         draw_minimal(f, app, shell);
@@ -87,6 +90,13 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             app.layout.list = draw_pins_full(f, app, main_rect, &pins);
             draw_vertical_rule(f, Rect::new(gap_rect.x + 1, gap_rect.y, 1, gap_rect.height));
             draw_recents_sidebar(f, app, side_rect);
+            app.layout.side = Rect::new(
+                side_rect.x,
+                side_rect.y + 2.min(side_rect.height),
+                side_rect.width,
+                side_rect.height.saturating_sub(2),
+            );
+            app.layout.side_row_height = 1;
         } else {
             app.layout.list = draw_pins_full(f, app, content, &pins);
         }
@@ -103,8 +113,15 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             let gap_rect = Rect::new(content.x + side_w, content.y, gap, content.height);
             let right_rect = Rect::new(gap_rect.x + gap, content.y, right_w, content.height);
 
-            draw_pins_sidebar(f, side_rect, &pins);
+            draw_pins_sidebar(f, app, side_rect, &pins);
             draw_vertical_rule(f, Rect::new(gap_rect.x + 1, gap_rect.y, 1, gap_rect.height));
+            app.layout.side = Rect::new(
+                side_rect.x,
+                side_rect.y + 2.min(side_rect.height),
+                side_rect.width,
+                side_rect.height.saturating_sub(2),
+            );
+            app.layout.side_row_height = 2;
             app.layout.list = draw_matches_panel(f, app, right_rect);
         } else {
             app.layout.list = draw_matches_panel(f, app, content);
@@ -201,6 +218,23 @@ mod tests {
         term.draw(|f| draw(f, &mut app)).unwrap();
         assert_eq!(app.layout.search.height, 3);
         assert!(app.layout.list.height > 0);
+        assert!(app.layout.side.height > 0);
+        let side_y = app.layout.side.y;
+        assert_eq!(
+            app.layout
+                .side_row_at(app.layout.side.x + 1, side_y, app.side_scroll),
+            Some(0)
+        );
+        assert_eq!(
+            app.layout
+                .side_row_at(app.layout.side.x + 1, side_y + 1, app.side_scroll),
+            Some(0)
+        );
+        assert_eq!(
+            app.layout
+                .side_row_at(app.layout.side.x + 1, side_y + 2, app.side_scroll),
+            Some(1)
+        );
         assert_eq!(
             app.layout.cursor_at_search_click(
                 app.layout.search_text_x + 2,
@@ -301,5 +335,41 @@ mod tests {
             tick: 0,
         };
         term.draw(|f| draw(f, &mut empty)).unwrap();
+    }
+
+    #[test]
+    fn recents_sidebar_scrolls_when_focused() {
+        let mut pins = HashMap::new();
+        pins.insert("home".to_string(), "/tmp".to_string());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut frecency = HashMap::new();
+        for i in 0..20u64 {
+            frecency.insert(
+                format!("/tmp/recent-{}", i),
+                VisitStats {
+                    visits: 20 - i,
+                    last: now,
+                },
+            );
+        }
+        let mut app = App::new("", pins, frecency, true);
+        let mut term = Terminal::new(TestBackend::new(100, 12)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(app.has_side_pane());
+        assert!(app.layout.side.height > 0);
+
+        assert!(app.focus_right());
+        for _ in 0..8 {
+            app.move_down();
+        }
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(app.side_scroll > 0);
+
+        // The main pins pane still has its own independent state.
+        assert_eq!(app.selected, 0);
+        assert_eq!(app.side_selected, 8);
     }
 }

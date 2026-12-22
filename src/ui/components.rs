@@ -9,7 +9,7 @@ use ratatui::{
 };
 use std::path::{Path, PathBuf};
 
-use crate::app::App;
+use crate::app::{App, SidePane};
 use crate::config::*;
 use crate::search::parse_query;
 use crate::ui::chrome::{
@@ -92,22 +92,6 @@ fn highlight_spans(name: &str, query: &str, base: Style, matched: Style) -> Vec<
         spans.push(Span::styled(chunk, if on { matched } else { base }));
     }
     spans
-}
-
-fn recent_entries(app: &App) -> Vec<(&String, f64, u64, u64)> {
-    let mut entries: Vec<(&String, f64, u64, u64)> = app
-        .frecency
-        .iter()
-        .filter(|(_, s)| s.visits > 0)
-        .map(|(k, s)| (k, app.frecency_score(k), s.visits, s.last))
-        .filter(|(_, score, _, _)| *score > 0.0)
-        .collect();
-    entries.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.0.cmp(b.0))
-    });
-    entries
 }
 
 pub fn draw_search_bar(f: &mut Frame, app: &App, area: Rect) {
@@ -384,7 +368,15 @@ pub fn draw_matches_panel(f: &mut Frame, app: &mut App, area: Rect) -> Rect {
         return area;
     }
     let header = Rect::new(area.x, area.y, area.width, 1);
-    draw_pane_header(f, header, ACCENT, "RESULTS", badge.as_deref(), true, right);
+    draw_pane_header(
+        f,
+        header,
+        ACCENT,
+        "RESULTS",
+        badge.as_deref(),
+        !app.is_side_focused(),
+        right,
+    );
 
     let rows = Rect::new(
         area.x,
@@ -549,7 +541,11 @@ fn recent_meta(visits: u64, last: u64) -> Vec<Span<'static>> {
 }
 
 pub fn draw_start_screen(f: &mut Frame, app: &App, area: Rect) {
-    let entries = recent_entries(app);
+    let entries: Vec<(String, f64, u64, u64)> = app
+        .recent_entries()
+        .into_iter()
+        .map(|(path, score, visits, last)| (path.clone(), score, visits, last))
+        .collect();
     if entries.is_empty() {
         draw_empty_state(
             f,
@@ -608,11 +604,16 @@ pub fn draw_start_screen(f: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-pub fn draw_recents_sidebar(f: &mut Frame, app: &App, area: Rect) {
+pub fn draw_recents_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
     if area.height == 0 || area.width == 0 {
         return;
     }
-    let entries: Vec<(&String, f64, u64, u64)> = recent_entries(app);
+    let entries: Vec<(String, f64, u64, u64)> = app
+        .recent_entries()
+        .into_iter()
+        .map(|(path, score, visits, last)| (path.clone(), score, visits, last))
+        .collect();
+    let focused = app.is_side_focused();
 
     let badge = entries.len().to_string();
     draw_pane_header(
@@ -621,7 +622,7 @@ pub fn draw_recents_sidebar(f: &mut Frame, app: &App, area: Rect) {
         ACCENT_DIM,
         "RECENT",
         Some(&badge),
-        false,
+        focused,
         vec![],
     );
     if area.height < 3 {
@@ -638,39 +639,75 @@ pub fn draw_recents_sidebar(f: &mut Frame, app: &App, area: Rect) {
         );
         return;
     }
-    for (i, (path, _score, _visits, last)) in entries.iter().take(rows.height as usize).enumerate()
+    if matches!(app.side_pane(), Some(SidePane::Recents)) {
+        app.clamp_side_selected();
+        app.adjust_side_scroll(rows.height as usize);
+    }
+    let scroll_offset = app.side_scroll;
+    let selected = app.side_selected;
+    let list_height = rows.height as usize;
+    let track_w = if entries.len() > list_height { 1 } else { 0 };
+    let row_width = rows.width.saturating_sub(track_w);
+    if track_w > 0 {
+        draw_scroll_track(
+            f,
+            Rect::new(rows.x + row_width, rows.y, 1, rows.height),
+            entries.len(),
+            scroll_offset,
+            list_height,
+        );
+    }
+    for (visible_idx, (idx, (path, _score, _visits, last))) in entries
+        .iter()
+        .enumerate()
+        .skip(scroll_offset)
+        .take(list_height)
+        .enumerate()
     {
+        let is_sel = focused && idx == selected;
+        let bg = if is_sel { BG_SELECTED } else { BG };
         let pb = PathBuf::from(path.as_str());
         let (name, parent) = dir_parts(&pb);
         let mut right = Vec::new();
         if *last > 0 {
             right.push(Span::styled(
                 time_ago_label(*last),
-                Style::default().fg(GHOST),
+                Style::default().fg(GHOST).bg(bg),
             ));
         }
-        let left_budget = (rows.width as usize).saturating_sub(spans_width(&right) + 1);
-        let mut left = vec![
-            Span::styled("  ", Style::default()),
-            Span::styled(name.clone(), Style::default().fg(TEXT_DIM)),
-        ];
+        let left_budget = (row_width as usize).saturating_sub(spans_width(&right) + 1);
+        let rail = if is_sel {
+            Span::styled("▌ ", Style::default().fg(ACCENT).bg(bg))
+        } else {
+            Span::styled("  ", Style::default().bg(bg))
+        };
+        let name_style = if is_sel {
+            Style::default()
+                .fg(TEXT_BRIGHT)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(TEXT_DIM).bg(bg)
+        };
+        let mut left = vec![rail, Span::styled(name.clone(), name_style)];
         let parent_budget = left_budget.saturating_sub(2 + name.chars().count() + 2);
         if !parent.is_empty() && parent_budget >= 2 {
             left.push(Span::raw("  "));
             left.push(Span::styled(
                 truncate_text(&parent, parent_budget),
-                Style::default().fg(GHOST),
+                Style::default().fg(GHOST).bg(bg),
             ));
         }
-        let row = Rect::new(rows.x, rows.y + i as u16, rows.width, 1);
-        render_split_line(f, row, left, right, BG);
+        let row = Rect::new(rows.x, rows.y + visible_idx as u16, row_width, 1);
+        render_split_line(f, row, left, right, bg);
     }
 }
 
-pub fn draw_pins_sidebar(f: &mut Frame, area: Rect, pins: &[(String, String)]) {
+pub fn draw_pins_sidebar(f: &mut Frame, app: &mut App, area: Rect, pins: &[(String, String)]) {
     if area.height == 0 || area.width == 0 {
         return;
     }
+    let focused = app.is_side_focused();
     let badge = pins.len().to_string();
     draw_pane_header(
         f,
@@ -678,80 +715,92 @@ pub fn draw_pins_sidebar(f: &mut Frame, area: Rect, pins: &[(String, String)]) {
         PIN,
         "PINS",
         Some(&badge),
-        false,
+        focused,
         vec![],
     );
     if area.height < 3 {
         return;
     }
     let rows = Rect::new(area.x, area.y + 2, area.width, area.height - 2);
+    if rows.height == 0 || rows.width == 0 {
+        return;
+    }
     if pins.is_empty() {
         draw_empty_state(f, rows, "◆", "No pins", "ctrl+t pins a folder");
         return;
     }
 
     let rows_h = rows.height as usize;
-    let two_line_cap = rows_h / 2;
-    let overflow = pins.len() > two_line_cap;
-    let capacity = if overflow {
-        rows_h.saturating_sub(1) / 2
-    } else {
-        two_line_cap
-    };
-    if capacity == 0 {
-        // Very tight layout: fall back to a single compact line.
-        let (name, _) = &pins[0];
-        f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("  ", Style::default()),
-                Span::styled(format!("@{}", name), Style::default().fg(PIN)),
-            ])),
-            Rect::new(rows.x, rows.y, rows.width, 1),
+    let per_page = (rows_h / 2).max(1);
+    if matches!(app.side_pane(), Some(SidePane::Pins)) {
+        app.clamp_side_selected();
+        app.adjust_side_scroll(per_page);
+    }
+    let scroll_offset = app.side_scroll;
+    let selected = app.side_selected;
+    let track_w = if pins.len() > per_page { 1 } else { 0 };
+    let row_width = rows.width.saturating_sub(track_w);
+    if track_w > 0 {
+        draw_scroll_track(
+            f,
+            Rect::new(rows.x + row_width, rows.y, 1, rows.height),
+            pins.len(),
+            scroll_offset,
+            per_page,
         );
-        return;
     }
 
-    for (i, (name, path)) in pins.iter().take(capacity).enumerate() {
+    for (visible_idx, (idx, (name, path))) in pins
+        .iter()
+        .enumerate()
+        .skip(scroll_offset)
+        .take(per_page)
+        .enumerate()
+    {
+        let y = rows.y + (visible_idx * 2) as u16;
+        if y >= rows.y + rows.height {
+            break;
+        }
+        let is_sel = focused && idx == selected;
+        let bg = if is_sel { BG_SELECTED } else { BG };
         let pb = PathBuf::from(path.as_str());
         let (dir_name, _) = dir_parts(&pb);
-        let y = rows.y + (i * 2) as u16;
+        let rail = if is_sel {
+            Span::styled("▌ ", Style::default().fg(ACCENT).bg(bg))
+        } else {
+            Span::styled("  ", Style::default().bg(bg))
+        };
+        let name_style = if is_sel {
+            Style::default().fg(PIN).bg(bg).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(PIN).bg(bg)
+        };
         render_split_line(
             f,
-            Rect::new(rows.x, y, rows.width, 1),
+            Rect::new(rows.x, y, row_width, 1),
             vec![
-                Span::styled("  ", Style::default()),
-                Span::styled(
-                    format!("@{}", name),
-                    Style::default().fg(PIN).add_modifier(Modifier::BOLD),
-                ),
+                rail,
+                Span::styled("◆ ", Style::default().fg(PIN).bg(bg)),
+                Span::styled(format!("@{}", name), name_style),
             ],
             vec![],
-            BG,
+            bg,
         );
-        if rows_h > i * 2 + 1 {
+        if rows_h > visible_idx * 2 + 1 {
             render_split_line(
                 f,
-                Rect::new(rows.x, y + 1, rows.width, 1),
+                Rect::new(rows.x, y + 1, row_width, 1),
                 vec![
-                    Span::styled("  ", Style::default()),
+                    Span::styled("  ", Style::default().bg(bg)),
                     Span::styled(
-                        truncate_text(&dir_name, rows.width.saturating_sub(4) as usize),
-                        Style::default().fg(TEXT_DIM),
+                        truncate_text(&dir_name, row_width.saturating_sub(4) as usize),
+                        Style::default().fg(TEXT_DIM).bg(bg),
                     ),
                 ],
                 vec![],
-                BG,
+                bg,
             );
         }
-    }
-    if overflow && capacity * 2 < rows_h {
-        f.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                format!("  +{} more", pins.len() - capacity),
-                Style::default().fg(GHOST),
-            ))),
-            Rect::new(rows.x, rows.y + (capacity * 2) as u16, rows.width, 1),
-        );
     }
 }
 
@@ -766,13 +815,14 @@ pub fn draw_pins_full(f: &mut Frame, app: &mut App, area: Rect, pins: &[(String,
         }
     }
     let badge = pins.len().to_string();
+    let focused = !app.is_side_focused();
     draw_pane_header(
         f,
         Rect::new(area.x, area.y, area.width, 1),
         PIN,
         "PINS",
         Some(&badge),
-        true,
+        focused,
         right,
     );
 
@@ -1084,15 +1134,8 @@ pub fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
 
     let trail_owned: Option<(String, ratatui::style::Color)> = if let Some(status) = &app.status {
         Some((status.clone(), ACCENT_BRIGHT))
-    } else if app.is_explorer() {
-        app.selection_target()
-            .map(|p| (format!("→ {}", shorten_path(&p)), MUTED))
-    } else if app.is_pin_view() {
-        let pins = app.matching_pins();
-        pins.get(app.selected.min(pins.len().saturating_sub(1)))
-            .map(|(_, p)| (format!("→ {}", shorten_path(Path::new(p.as_str()))), MUTED))
     } else {
-        app.selected_path()
+        app.focused_target()
             .map(|p| (format!("→ {}", shorten_path(&p)), MUTED))
     };
 
@@ -1141,41 +1184,46 @@ pub fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
         );
         return;
     }
-    draw_hint_bar(
-        f,
-        area,
-        &[
+    let mut hints = vec![
+        Hint {
+            key: "↑↓",
+            label: "move",
+        },
+        Hint {
+            key: "→",
+            label: "browse",
+        },
+        Hint {
+            key: "⏎",
+            label: "jump",
+        },
+        Hint {
+            key: "^t",
+            label: "pin",
+        },
+        Hint {
+            key: "^g",
+            label: "scope",
+        },
+        Hint {
+            key: "^u",
+            label: "clear",
+        },
+        Hint {
+            key: "esc",
+            label: "close",
+        },
+    ];
+    if app.has_side_pane() {
+        hints.insert(
+            1,
             Hint {
-                key: "↑↓",
-                label: "move",
+                key: "^←→",
+                label: "focus",
             },
-            Hint {
-                key: "→",
-                label: "browse",
-            },
-            Hint {
-                key: "⏎",
-                label: "jump",
-            },
-            Hint {
-                key: "^t",
-                label: "pin",
-            },
-            Hint {
-                key: "^g",
-                label: "scope",
-            },
-            Hint {
-                key: "^u",
-                label: "clear",
-            },
-            Hint {
-                key: "esc",
-                label: "close",
-            },
-        ],
-        trail,
-    );
+        );
+    }
+    draw_hint_bar(f, area, &hints, trail);
 }
 
 pub fn draw_jump_flash(f: &mut Frame, target: &Path) {

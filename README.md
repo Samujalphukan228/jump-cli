@@ -118,7 +118,7 @@ The internal `-o, --output <FILE>` flag is hidden from help and used only by the
 | `Ctrl+Delete` / `Alt+d` | Delete next word |
 | `Home` / `Ctrl+a` | Start of input |
 | `End` / `Ctrl+e` | End of input |
-| `Ctrl+←` `Ctrl+→` | Move cursor by word |
+| `Ctrl+←` `Ctrl+→` | Move focus between panes when a sidebar is shown (pins/recent or pins/results); otherwise move cursor by word |
 | `Ctrl+f` | In the folder explorer: create a new file (any name/extension; never overwrites) |
 | `Ctrl+d` | In the folder explorer: create a new folder |
 | `Ctrl+x` | In the folder explorer: delete the selected file or folder (asks `y/N`; folders are removed recursively) |
@@ -128,6 +128,8 @@ The internal `-o, --output <FILE>` flag is hidden from help and used only by the
 | `Backspace` / `Delete` | Edit input |
 
 The header shows result counts split into local/global plus the active scope; each result is tagged `local` or `global`. Local results always rank before global results in the same query.
+
+**Panes and scrolling:** on the pins + recent screen the pins list and the recent list scroll independently. When search results are shown with the pins sidebar, the pins sidebar is scrollable and selectable too. Focus a pane by clicking it, scrolling over it, or pressing `Ctrl+←` / `Ctrl+→` to move focus left/right; `↑`/`↓`, `PgUp`/`PgDn`, and the mouse wheel move the focused pane, and `Enter` jumps to the selected item in the focused pane. Typing returns focus to the main search/pins pane.
 
 **Folder explorer:** pressing `→` on a selected directory drills into it. The list shows its immediate children (folders first, then files, including dotfiles) and typing filters that folder live. Press `→` on a subfolder to go deeper, and `←` to go back up one level (restoring the previous folder's filter and selection) until you return to the search results. Pressing `Enter` on a folder jumps to it; pressing `Enter` on a file jumps to the folder that contains it.
 
