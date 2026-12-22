@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::app::{App, SearchResults};
+use crate::app::{App, CreateKind, SearchResults};
 use crate::search::{merge_local_first, search_streaming, search_with_cancel, SearchOptions};
 use crate::store::{Store, VisitStats};
 use crate::ui::components::draw_jump_flash;
@@ -166,14 +166,7 @@ fn toggle_pin(app: &mut App) -> String {
 }
 
 fn resolve_selection(app: &App) -> Option<PathBuf> {
-    if app.is_pin_view() {
-        let pins = app.matching_pins();
-        return pins
-            .get(app.selected)
-            .map(|(_, path)| PathBuf::from(path.as_str()))
-            .filter(|p| p.exists());
-    }
-    app.selected_path().cloned()
+    app.selection_target()
 }
 
 pub fn run_tui(
@@ -197,7 +190,7 @@ pub fn run_tui(
     let slot: Arc<Mutex<Option<SearchResults>>> = Arc::new(Mutex::new(None));
     let gc: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
 
-    if !app.input.is_empty() && !app.is_pin_mode() {
+    if !app.input.is_empty() && !app.is_pin_mode() && !app.is_explorer() {
         app.results.searching = true;
         let g = gc.fetch_add(1, Ordering::SeqCst) + 1;
         let mut spawn_local = local_opts.clone();
@@ -227,7 +220,7 @@ pub fn run_tui(
         {
             let mut s = slot.lock().unwrap();
             if let Some(nr) = s.take() {
-                if nr.query == app.input {
+                if nr.query == app.input && !app.is_explorer() {
                     app.results = nr;
                     app.clamp_selected();
                 }
@@ -240,7 +233,10 @@ pub fn run_tui(
 
         if pending && last_key.elapsed() >= debounce {
             pending = false;
-            if app.input.is_empty() || app.is_pin_mode() {
+            if app.is_explorer() {
+                // Explorer filtering is synchronous over the cached child listing.
+                app.clamp_selected();
+            } else if app.input.is_empty() || app.is_pin_mode() {
                 app.results = SearchResults::default();
             } else {
                 app.results.searching = true;
@@ -274,6 +270,95 @@ pub fn run_tui(
                 }
                 Event::Key(key) => {
                     app.status = None;
+                    if app.is_delete_confirm() {
+                        match key.code {
+                            KeyCode::Esc => {
+                                app.cancel_delete_confirm();
+                            }
+                            KeyCode::Char(c)
+                                if (key.modifiers == KeyModifiers::NONE
+                                    || key.modifiers == KeyModifiers::SHIFT)
+                                    && matches!(c, 'y' | 'Y') =>
+                            {
+                                app.confirm_delete();
+                            }
+                            KeyCode::Char(c)
+                                if (key.modifiers == KeyModifiers::NONE
+                                    || key.modifiers == KeyModifiers::SHIFT)
+                                    && matches!(c, 'n' | 'N') =>
+                            {
+                                app.cancel_delete_confirm();
+                            }
+                            _ => {}
+                        }
+                        continue;
+                    }
+                    if app.is_create_prompt() {
+                        let mut changed = false;
+                        match key.code {
+                            KeyCode::Esc => {
+                                app.cancel_create_prompt();
+                            }
+                            KeyCode::Enter => {
+                                app.submit_create_prompt();
+                            }
+                            KeyCode::Backspace => {
+                                app.backspace();
+                                changed = true;
+                            }
+                            KeyCode::Delete if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.delete_word_forward();
+                                changed = true;
+                            }
+                            KeyCode::Delete => {
+                                app.delete_char();
+                                changed = true;
+                            }
+                            KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::ALT) => {
+                                app.delete_word_forward();
+                                changed = true;
+                            }
+                            KeyCode::Left if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.cursor_word_left()
+                            }
+                            KeyCode::Right if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.cursor_word_right()
+                            }
+                            KeyCode::Left => app.cursor_left(),
+                            KeyCode::Right => app.cursor_right(),
+                            KeyCode::Home => app.cursor = 0,
+                            KeyCode::End => app.cursor = app.input.len(),
+                            KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.cursor = 0
+                            }
+                            KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.cursor = app.input.len()
+                            }
+                            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.input.clear();
+                                app.cursor = 0;
+                                changed = true;
+                            }
+                            KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.delete_word();
+                                changed = true;
+                            }
+                            KeyCode::Char(c)
+                                if key.modifiers == KeyModifiers::NONE
+                                    || key.modifiers == KeyModifiers::SHIFT =>
+                            {
+                                app.insert_char(c);
+                                changed = true;
+                            }
+                            _ => {}
+                        }
+                        if changed {
+                            if let Some(prompt) = app.create.as_mut() {
+                                prompt.error = None;
+                            }
+                        }
+                        continue;
+                    }
                     match key.code {
                         KeyCode::Esc => break None,
                         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -347,8 +432,29 @@ pub fn run_tui(
                                 last_key = Instant::now();
                             }
                         }
-                        KeyCode::Left => app.cursor_left(),
-                        KeyCode::Right => app.cursor_right(),
+                        // Bare arrows browse the filesystem: → enters the
+                        // selected folder, ← goes back up a level. Text cursor
+                        // movement lives on Ctrl+←/→, Home and End.
+                        KeyCode::Right => {
+                            if app.enter_selected() {
+                                pending = false;
+                                gc.fetch_add(1, Ordering::SeqCst);
+                                slot.lock().unwrap().take();
+                            }
+                        }
+                        KeyCode::Left => {
+                            let in_explorer = app.is_explorer();
+                            if app.navigate_up()
+                                && in_explorer
+                                && !app.is_explorer()
+                                && app.results.searching
+                                && !app.input.is_empty()
+                                && !app.is_pin_mode()
+                            {
+                                pending = true;
+                                last_key = Instant::now();
+                            }
+                        }
                         KeyCode::Home => app.cursor = 0,
                         KeyCode::End => app.cursor = app.input.len(),
                         KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -365,6 +471,21 @@ pub fn run_tui(
                             app.insert_char(c);
                             pending = true;
                             last_key = Instant::now();
+                        }
+                        KeyCode::Char('f') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            if app.is_explorer() {
+                                app.open_create_prompt(CreateKind::File);
+                            }
+                        }
+                        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            if app.is_explorer() {
+                                app.open_create_prompt(CreateKind::Directory);
+                            }
+                        }
+                        KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            if app.is_explorer() {
+                                app.open_delete_confirm();
+                            }
                         }
                         KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                             let msg = toggle_pin(&mut app);
@@ -402,6 +523,9 @@ fn handle_mouse(
     mouse: MouseEvent,
     last_click: &mut Option<(Instant, u16, u16, usize)>,
 ) -> Option<PathBuf> {
+    if app.is_create_prompt() || app.is_delete_confirm() {
+        return None;
+    }
     match mouse.kind {
         MouseEventKind::ScrollUp => app.move_up(),
         MouseEventKind::ScrollDown => app.move_down(),

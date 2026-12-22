@@ -73,7 +73,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         .map(|(name, path)| (name.clone(), path.clone()))
         .collect();
 
-    if app.is_pin_view() {
+    if app.is_explorer() {
+        app.layout.list = draw_explorer_panel(f, app, content);
+    } else if app.is_pin_view() {
         if app.input.is_empty() && !pins.is_empty() && content.width >= 82 {
             let side_w = ((content.width as u32 * 34 / 100) as u16).clamp(26, 34);
             let gap = 3u16;
@@ -216,6 +218,68 @@ mod tests {
         // Narrow layout hides the pins sidebar but remains drawable.
         let mut narrow = Terminal::new(TestBackend::new(70, 20)).unwrap();
         narrow.draw(|f| draw(f, &mut app)).unwrap();
+    }
+
+    #[test]
+    fn draws_explorer_listing_filter_and_empty_states() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "jump-draw-explorer-{}-{}",
+            std::process::id(),
+            nanos
+        ));
+        let project = root.join("nexxupp");
+        std::fs::create_dir_all(project.join("web-app")).unwrap();
+        std::fs::write(project.join("readme.md"), "hi").unwrap();
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+
+        let mut app = App::new("", HashMap::new(), HashMap::new(), true);
+        app.input = "nex".into();
+        app.cursor = 3;
+        app.results = SearchResults {
+            query: "nex".into(),
+            matches: vec![project.clone()],
+            local_count: 1,
+            searching: false,
+            tick: 0,
+        };
+
+        let mut term = Terminal::new(TestBackend::new(100, 26)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(app.enter_selected());
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(app.layout.list.height > 0);
+
+        // Inline create prompt renders over the explorer listing.
+        assert!(app.open_create_prompt(crate::app::CreateKind::File));
+        app.insert_char('x');
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(app.cancel_create_prompt());
+
+        // Delete confirmation renders over the explorer listing.
+        assert!(app.open_delete_confirm());
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(app.cancel_delete_confirm());
+
+        // Filter with no matches.
+        for ch in "zzz".chars() {
+            app.insert_char(ch);
+        }
+        term.draw(|f| draw(f, &mut app)).unwrap();
+
+        // Empty folder explorer.
+        app.navigate_up();
+        app.input.clear();
+        app.selected = 0;
+        app.results.matches = vec![root.join("empty")];
+        assert!(app.enter_selected());
+        assert_eq!(app.explorer.as_ref().unwrap().dir, root.join("empty"));
+        term.draw(|f| draw(f, &mut app)).unwrap();
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

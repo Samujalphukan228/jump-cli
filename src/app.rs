@@ -3,7 +3,7 @@
 use crate::store::VisitStats;
 use crate::ui::layout::JumpLayout;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Default)]
@@ -13,6 +13,109 @@ pub struct SearchResults {
     pub local_count: usize,
     pub searching: bool,
     pub tick: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExplorerEntry {
+    pub path: PathBuf,
+    pub is_dir: bool,
+}
+
+/// Immediate children of one directory, unfiltered and sorted dirs-first.
+#[derive(Clone, Default)]
+pub struct Explorer {
+    pub dir: PathBuf,
+    pub entries: Vec<ExplorerEntry>,
+}
+
+impl Explorer {
+    pub fn load(dir: &Path) -> std::io::Result<Self> {
+        let mut named: Vec<(String, ExplorerEntry)> = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(_) => continue,
+            };
+            let path = entry.path();
+            let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false)
+                || std::fs::metadata(&path)
+                    .map(|m| m.is_dir())
+                    .unwrap_or(false);
+            let name = entry.file_name().to_string_lossy().into_owned();
+            named.push((name, ExplorerEntry { path, is_dir }));
+        }
+        named.sort_by(|a, b| {
+            b.1.is_dir
+                .cmp(&a.1.is_dir)
+                .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            entries: named.into_iter().map(|(_, e)| e).collect(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CreateKind {
+    File,
+    Directory,
+}
+
+impl CreateKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            CreateKind::File => "NEW FILE",
+            CreateKind::Directory => "NEW FOLDER",
+        }
+    }
+
+    pub fn noun(self) -> &'static str {
+        match self {
+            CreateKind::File => "file",
+            CreateKind::Directory => "folder",
+        }
+    }
+}
+
+/// Inline new-file / new-folder prompt shown in the search bar.
+#[derive(Clone, Debug)]
+pub struct CreatePrompt {
+    pub kind: CreateKind,
+    saved_filter: String,
+    saved_cursor: usize,
+    saved_selected: usize,
+    saved_scroll: usize,
+    pub error: Option<String>,
+}
+
+/// Confirmation shown before deleting the selected explorer entry.
+#[derive(Clone, Debug)]
+pub struct DeleteConfirm {
+    pub name: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub non_empty: bool,
+    pub error: Option<String>,
+}
+
+/// View state saved when drilling into a folder with `→`.
+enum SavedView {
+    Search {
+        input: String,
+        cursor: usize,
+        selected: usize,
+        scroll_offset: usize,
+        results: SearchResults,
+    },
+    Explorer {
+        input: String,
+        cursor: usize,
+        selected: usize,
+        scroll_offset: usize,
+        explorer: Explorer,
+    },
 }
 
 pub struct App {
@@ -26,6 +129,10 @@ pub struct App {
     pub layout: JumpLayout,
     pub status: Option<String>,
     pub local_enabled: bool,
+    pub explorer: Option<Explorer>,
+    pub create: Option<CreatePrompt>,
+    pub delete_confirm: Option<DeleteConfirm>,
+    nav_stack: Vec<SavedView>,
 }
 
 impl App {
@@ -46,16 +153,404 @@ impl App {
             layout: JumpLayout::default(),
             status: None,
             local_enabled,
+            explorer: None,
+            create: None,
+            delete_confirm: None,
+            nav_stack: Vec::new(),
+        }
+    }
+
+    pub fn is_explorer(&self) -> bool {
+        self.explorer.is_some()
+    }
+
+    pub fn is_create_prompt(&self) -> bool {
+        self.create.is_some()
+    }
+
+    pub fn is_delete_confirm(&self) -> bool {
+        self.delete_confirm.is_some()
+    }
+
+    /// Text used to filter the current explorer listing. While the create
+    /// prompt is open, the typed name is isolated from the saved filter so
+    /// the list behind the prompt stays stable.
+    pub fn filter_text(&self) -> &str {
+        match &self.create {
+            Some(prompt) => &prompt.saved_filter,
+            None => &self.input,
+        }
+    }
+
+    /// Open the inline create prompt for the current explorer folder (`Ctrl+f`
+    /// for a file, `Ctrl+d` for a folder).
+    pub fn open_create_prompt(&mut self, kind: CreateKind) -> bool {
+        if self.create.is_some() || self.delete_confirm.is_some() || !self.is_explorer() {
+            return false;
+        }
+        self.create = Some(CreatePrompt {
+            kind,
+            saved_filter: std::mem::take(&mut self.input),
+            saved_cursor: self.cursor,
+            saved_selected: self.selected,
+            saved_scroll: self.scroll_offset,
+            error: None,
+        });
+        self.input.clear();
+        self.cursor = 0;
+        true
+    }
+
+    /// Close the prompt without creating anything, restoring the filter and
+    /// selection that were active when it opened.
+    pub fn cancel_create_prompt(&mut self) -> bool {
+        match self.create.take() {
+            Some(prompt) => {
+                self.input = prompt.saved_filter;
+                self.cursor = prompt.saved_cursor;
+                self.selected = prompt.saved_selected;
+                self.scroll_offset = prompt.saved_scroll;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn set_prompt_error(&mut self, message: String) {
+        if let Some(prompt) = self.create.as_mut() {
+            prompt.error = Some(message);
+        }
+    }
+
+    /// Create the file/folder named by the prompt input inside the explorer's
+    /// current folder. Existing paths are never overwritten.
+    pub fn submit_create_prompt(&mut self) -> bool {
+        let Some(prompt) = self.create.as_ref() else {
+            return false;
+        };
+        let kind = prompt.kind;
+        let dir = match &self.explorer {
+            Some(exp) => exp.dir.clone(),
+            None => return false,
+        };
+        let name = self.input.trim().to_string();
+        if name.is_empty() {
+            self.set_prompt_error("name cannot be empty".to_string());
+            return false;
+        }
+        if name == "." || name == ".." {
+            self.set_prompt_error("invalid name".to_string());
+            return false;
+        }
+        if name.contains('/') || name.contains('\0') {
+            self.set_prompt_error("name cannot contain /".to_string());
+            return false;
+        }
+        let target = dir.join(&name);
+        let result = match kind {
+            CreateKind::File => std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+                .map(|_| ()),
+            CreateKind::Directory => std::fs::create_dir(&target),
+        };
+        if let Err(err) = result {
+            let message = if err.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("already exists: {}", name)
+            } else {
+                format!("could not create {}: {}", kind.noun(), err)
+            };
+            self.set_prompt_error(message);
+            return false;
+        }
+
+        let listing = match Explorer::load(&dir) {
+            Ok(listing) => listing,
+            Err(_) => {
+                // The entry exists even if the refreshing read failed; leave
+                // the prompt open so the user sees an error instead of a
+                // silently stale list.
+                self.create = None;
+                self.input.clear();
+                self.cursor = 0;
+                self.status = Some(format!("created {} {}", kind.noun(), name));
+                return true;
+            }
+        };
+        let new_index = listing
+            .entries
+            .iter()
+            .position(|entry| entry.path == target)
+            .unwrap_or(0);
+        self.create = None;
+        self.explorer = Some(listing);
+        self.input.clear();
+        self.cursor = 0;
+        self.selected = new_index;
+        self.scroll_offset = 0;
+        self.status = Some(format!("created {} {}", kind.noun(), name));
+        true
+    }
+
+    /// Open the delete confirmation for the selected explorer entry (`Ctrl+x`).
+    pub fn open_delete_confirm(&mut self) -> bool {
+        if self.delete_confirm.is_some() || self.create.is_some() || !self.is_explorer() {
+            return false;
+        }
+        let Some(entry) = self.selected_explorer_entry() else {
+            return false;
+        };
+        let name = entry
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| entry.path.to_string_lossy().into_owned());
+        let non_empty = if entry.is_dir {
+            std::fs::read_dir(&entry.path)
+                .map(|mut it| it.next().is_some())
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        self.delete_confirm = Some(DeleteConfirm {
+            name,
+            path: entry.path,
+            is_dir: entry.is_dir,
+            non_empty,
+            error: None,
+        });
+        true
+    }
+
+    pub fn cancel_delete_confirm(&mut self) -> bool {
+        self.delete_confirm.take().is_some()
+    }
+
+    /// Delete the confirmed entry. Directories are removed recursively;
+    /// symlinks are unlinked without following them.
+    pub fn confirm_delete(&mut self) -> bool {
+        let Some(confirm) = self.delete_confirm.as_ref() else {
+            return false;
+        };
+        let path = confirm.path.clone();
+        let is_dir = confirm.is_dir;
+        let name = confirm.name.clone();
+        let result: std::io::Result<()> = match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                std::fs::remove_file(&path)
+            }
+            Ok(_) => std::fs::remove_dir_all(&path),
+            Err(err) => Err(err),
+        };
+        if let Err(err) = result {
+            let noun = if is_dir { "folder" } else { "file" };
+            let message = if err.kind() == std::io::ErrorKind::NotFound {
+                format!("already gone: {}", name)
+            } else {
+                format!("could not delete {} {}: {}", noun, name, err)
+            };
+            if let Some(confirm) = self.delete_confirm.as_mut() {
+                confirm.error = Some(message);
+            }
+            return false;
+        }
+
+        let noun = if is_dir { "folder" } else { "file" };
+        if let Some(exp) = &self.explorer {
+            let dir = exp.dir.clone();
+            if let Ok(listing) = Explorer::load(&dir) {
+                self.explorer = Some(listing);
+            }
+        }
+        self.delete_confirm = None;
+        let visible = self.visible_count();
+        if visible == 0 {
+            self.selected = 0;
+            self.scroll_offset = 0;
+        } else if self.selected >= visible {
+            self.selected = visible - 1;
+            self.scroll_offset = self.scroll_offset.min(self.selected);
+        }
+        self.status = Some(format!("deleted {} {}", noun, name));
+        true
+    }
+
+    /// Entries of the current explorer folder that match the typed filter.
+    pub fn visible_entries(&self) -> Vec<&ExplorerEntry> {
+        let Some(exp) = &self.explorer else {
+            return Vec::new();
+        };
+        let q = self.filter_text().trim().to_lowercase();
+        if q.is_empty() {
+            return exp.entries.iter().collect();
+        }
+        let mut scored: Vec<(i64, &ExplorerEntry)> = exp
+            .entries
+            .iter()
+            .filter_map(|e| {
+                let name = e
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                let score = crate::search::match_quality(&name, &q);
+                if score == i64::MIN {
+                    None
+                } else {
+                    Some((score, e))
+                }
+            })
+            .collect();
+        scored.sort_by(|(sa, a), (sb, b)| {
+            sb.cmp(sa)
+                .then_with(|| b.is_dir.cmp(&a.is_dir))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        scored.into_iter().map(|(_, e)| e).collect()
+    }
+
+    pub fn selected_explorer_entry(&self) -> Option<ExplorerEntry> {
+        let entries = self.visible_entries();
+        if entries.is_empty() {
+            None
+        } else {
+            entries
+                .get(self.selected.min(entries.len() - 1))
+                .map(|e| (*e).clone())
+        }
+    }
+
+    /// Enter/Final action target. In the explorer, selecting a file resolves to
+    /// the folder that contains it so the shell can `cd` there.
+    pub fn selection_target(&self) -> Option<PathBuf> {
+        if let Some(exp) = &self.explorer {
+            let entry = self.selected_explorer_entry()?;
+            if entry.is_dir {
+                return Some(entry.path);
+            }
+            return entry
+                .path
+                .parent()
+                .map(Path::to_path_buf)
+                .or_else(|| Some(exp.dir.clone()));
+        }
+        if self.is_pin_view() {
+            let pins = self.matching_pins();
+            return pins
+                .get(self.selected)
+                .map(|(_, path)| PathBuf::from(path.as_str()))
+                .filter(|p| p.exists());
+        }
+        self.selected_path()
+    }
+
+    /// Drill into the selected folder (`→`). Returns false when the selection
+    /// is not an existing directory or when it is a file.
+    pub fn enter_selected(&mut self) -> bool {
+        let target = if self.explorer.is_some() {
+            match self.selected_explorer_entry() {
+                Some(entry) if entry.is_dir => entry.path,
+                _ => return false,
+            }
+        } else if self.is_pin_view() {
+            let pins = self.matching_pins();
+            match pins.get(self.selected) {
+                Some((_, path)) if Path::new(path.as_str()).is_dir() => {
+                    PathBuf::from(path.as_str())
+                }
+                _ => return false,
+            }
+        } else {
+            match self.selected_path() {
+                Some(path) if path.is_dir() => path,
+                _ => return false,
+            }
+        };
+        let listing = match Explorer::load(&target) {
+            Ok(listing) => listing,
+            Err(err) => {
+                self.status = Some(format!("cannot open {}: {}", target.display(), err));
+                return false;
+            }
+        };
+        let frame = if let Some(exp) = &self.explorer {
+            SavedView::Explorer {
+                input: self.input.clone(),
+                cursor: self.cursor,
+                selected: self.selected,
+                scroll_offset: self.scroll_offset,
+                explorer: exp.clone(),
+            }
+        } else {
+            SavedView::Search {
+                input: self.input.clone(),
+                cursor: self.cursor,
+                selected: self.selected,
+                scroll_offset: self.scroll_offset,
+                results: self.results.clone(),
+            }
+        };
+        self.nav_stack.push(frame);
+        self.input.clear();
+        self.cursor = 0;
+        self.selected = 0;
+        self.scroll_offset = 0;
+        self.status = None;
+        self.explorer = Some(listing);
+        true
+    }
+
+    /// Go back one level (`←`), restoring the previous folder listing and
+    /// filter, or the previous search results when leaving the explorer.
+    pub fn navigate_up(&mut self) -> bool {
+        match self.nav_stack.pop() {
+            Some(SavedView::Search {
+                input,
+                cursor,
+                selected,
+                scroll_offset,
+                results,
+            }) => {
+                self.input = input;
+                self.cursor = cursor;
+                self.selected = selected;
+                self.scroll_offset = scroll_offset;
+                self.results = results;
+                self.explorer = None;
+                true
+            }
+            Some(SavedView::Explorer {
+                input,
+                cursor,
+                selected,
+                scroll_offset,
+                explorer,
+            }) => {
+                self.input = input;
+                self.cursor = cursor;
+                self.selected = selected;
+                self.scroll_offset = scroll_offset;
+                self.explorer = Some(explorer);
+                true
+            }
+            None => false,
         }
     }
 
     /// True when the main list is showing pins rather than directory matches.
     pub fn is_pin_view(&self) -> bool {
+        if self.is_explorer() {
+            return false;
+        }
         self.is_pin_mode() || (self.results.matches.is_empty() && !self.matching_pins().is_empty())
     }
 
     pub fn visible_count(&self) -> usize {
-        if self.is_pin_view() {
+        if self.is_explorer() {
+            self.visible_entries().len()
+        } else if self.is_pin_view() {
             self.matching_pins().len()
         } else {
             self.results.matches.len()
@@ -104,12 +599,15 @@ impl App {
         self.selected = (self.selected + size).min(n - 1);
     }
 
-    pub fn selected_path(&self) -> Option<&PathBuf> {
+    pub fn selected_path(&self) -> Option<PathBuf> {
+        if self.is_explorer() {
+            return self.selected_explorer_entry().map(|e| e.path);
+        }
         let m = &self.results.matches;
         if m.is_empty() {
             None
         } else {
-            Some(&m[self.selected.min(m.len() - 1)])
+            Some(m[self.selected.min(m.len() - 1)].clone())
         }
     }
 
@@ -119,7 +617,7 @@ impl App {
     }
 
     pub fn is_pin_mode(&self) -> bool {
-        self.pin_query().is_some()
+        !self.is_explorer() && self.pin_query().is_some()
     }
 
     pub fn matching_pins(&self) -> Vec<(&String, &String)> {
@@ -185,6 +683,15 @@ impl App {
         self.scroll_offset = 0;
     }
 
+    fn reset_selection_after_edit(&mut self) {
+        if let Some(prompt) = self.create.as_mut() {
+            prompt.error = None;
+        } else {
+            self.selected = 0;
+            self.scroll_offset = 0;
+        }
+    }
+
     pub fn delete_word(&mut self) {
         while self.cursor > 0 {
             let last = self.input[..self.cursor].chars().last().unwrap_or(' ');
@@ -194,8 +701,7 @@ impl App {
                 break;
             }
         }
-        self.selected = 0;
-        self.scroll_offset = 0;
+        self.reset_selection_after_edit();
     }
 
     pub fn backspace(&mut self) {
@@ -203,16 +709,14 @@ impl App {
             let ch = self.input[..self.cursor].chars().last().unwrap();
             self.cursor -= ch.len_utf8();
             self.input.remove(self.cursor);
-            self.selected = 0;
-            self.scroll_offset = 0;
+            self.reset_selection_after_edit();
         }
     }
 
     pub fn delete_char(&mut self) {
         if self.cursor < self.input.len() {
             self.input.remove(self.cursor);
-            self.selected = 0;
-            self.scroll_offset = 0;
+            self.reset_selection_after_edit();
         }
     }
 
@@ -286,8 +790,7 @@ impl App {
         }
         let end = self.next_word_boundary();
         self.input.replace_range(self.cursor..end, "");
-        self.selected = 0;
-        self.scroll_offset = 0;
+        self.reset_selection_after_edit();
     }
 
     /// Tab-complete the selected result's folder name as the current search token.
@@ -337,8 +840,7 @@ impl App {
     pub fn insert_char(&mut self, c: char) {
         self.input.insert(self.cursor, c);
         self.cursor += c.len_utf8();
-        self.selected = 0;
-        self.scroll_offset = 0;
+        self.reset_selection_after_edit();
     }
 }
 #[cfg(test)]
@@ -476,5 +978,258 @@ mod tests {
         let mut app = app_with("@wo", &[("work", "/tmp/work"), ("world", "/tmp/world")]);
         assert!(app.complete_selected());
         assert_eq!(app.input, "@work");
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "jump-app-test-{}-{}-{}",
+            tag,
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn entry_names(app: &App) -> Vec<String> {
+        app.visible_entries()
+            .iter()
+            .map(|e| e.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn explorer_drills_in_lists_children_filters_and_navigates_back() {
+        let root = temp_dir("explorer");
+        let project = root.join("nexxupp");
+        std::fs::create_dir_all(project.join("web-app")).unwrap();
+        std::fs::write(project.join("readme.md"), "hi").unwrap();
+        std::fs::write(project.join(".env"), "secret").unwrap();
+
+        // Start in search view with nexxupp selected.
+        let mut app = app_with("", &[]);
+        app.results.matches = vec![project.clone()];
+        assert_eq!(app.visible_count(), 1);
+
+        // → enters the folder and shows dirs first, then files.
+        assert!(app.enter_selected());
+        assert!(app.is_explorer());
+        assert_eq!(app.explorer.as_ref().unwrap().dir, project);
+        assert_eq!(entry_names(&app), vec!["web-app", ".env", "readme.md"]);
+        assert!(app.input.is_empty());
+
+        // Filtering matches children synchronously.
+        for ch in "web".chars() {
+            app.insert_char(ch);
+        }
+        assert_eq!(entry_names(&app), vec!["web-app"]);
+        assert_eq!(app.selection_target(), Some(project.join("web-app")));
+
+        // → enters the subfolder; filter is saved and restored on ←.
+        assert!(app.enter_selected());
+        assert_eq!(app.explorer.as_ref().unwrap().dir, project.join("web-app"));
+        assert!(app.visible_entries().is_empty());
+        assert!(!app.enter_selected());
+        assert!(app.navigate_up());
+        assert_eq!(app.explorer.as_ref().unwrap().dir, project);
+        assert_eq!(app.input, "web");
+        assert_eq!(entry_names(&app), vec!["web-app"]);
+
+        // Selecting a file targets its containing folder on Enter.
+        app.input.clear();
+        app.selected = 2;
+        assert_eq!(app.selected_path(), Some(project.join("readme.md")));
+        assert_eq!(app.selection_target(), Some(project.clone()));
+        // → on a file does nothing.
+        assert!(!app.enter_selected());
+        assert_eq!(app.explorer.as_ref().unwrap().dir, project);
+
+        // ← leaves the explorer and restores the previous search results.
+        assert!(app.navigate_up());
+        assert!(!app.is_explorer());
+        assert!(app.results.matches.contains(&project));
+        assert!(!app.navigate_up());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn explorer_filter_ranking_prefers_dirs_and_exact_names() {
+        let root = temp_dir("filter");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src-old.txt"), "x").unwrap();
+        std::fs::write(root.join("my-src-file"), "x").unwrap();
+
+        let mut app = app_with("", &[]);
+        app.results.matches = vec![root.clone()];
+        assert!(app.enter_selected());
+        for ch in "src".chars() {
+            app.insert_char(ch);
+        }
+        let names = entry_names(&app);
+        assert_eq!(names[0], "src");
+        assert!(names.contains(&"src-old.txt".to_string()));
+        assert!(names.contains(&"my-src-file".to_string()));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn create_prompt_creates_files_and_folders_without_overwriting() {
+        let root = temp_dir("create");
+        let project = root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut app = app_with("", &[]);
+        app.results.matches = vec![project.clone()];
+        assert!(app.enter_selected());
+
+        // Not available outside explorer mode.
+        let mut search_app = app_with("x", &[]);
+        assert!(!search_app.open_create_prompt(CreateKind::File));
+
+        // New file: any extension, empty, selected after creation.
+        assert!(app.open_create_prompt(CreateKind::File));
+        assert!(app.is_create_prompt());
+        for ch in "notes.md".chars() {
+            app.insert_char(ch);
+        }
+        assert!(app.submit_create_prompt());
+        assert!(!app.is_create_prompt());
+        let file = project.join("notes.md");
+        assert!(file.is_file());
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), 0);
+        assert_eq!(app.selected_path(), Some(file.clone()));
+
+        // Duplicate file name is rejected and never overwritten.
+        std::fs::write(&file, "keep").unwrap();
+        assert!(app.open_create_prompt(CreateKind::File));
+        for ch in "notes.md".chars() {
+            app.insert_char(ch);
+        }
+        assert!(!app.submit_create_prompt());
+        assert!(app.is_create_prompt());
+        assert!(app
+            .create
+            .as_ref()
+            .unwrap()
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("already exists"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
+        // Editing clears the error.
+        app.insert_char('x');
+        assert!(app.create.as_ref().unwrap().error.is_none());
+        assert!(app.cancel_create_prompt());
+
+        // Invalid names are rejected.
+        for bad in ["", "  ", ".", "..", "a/b"] {
+            assert!(app.open_create_prompt(CreateKind::File));
+            for ch in bad.chars() {
+                app.insert_char(ch);
+            }
+            assert!(!app.submit_create_prompt(), "should reject {:?}", bad);
+            assert!(app.is_create_prompt());
+            assert!(app.cancel_create_prompt());
+        }
+
+        // New folder is created, selected, and becomes the Enter target.
+        assert!(app.open_create_prompt(CreateKind::Directory));
+        for ch in "new-comp".chars() {
+            app.insert_char(ch);
+        }
+        assert!(app.submit_create_prompt());
+        let new_dir = project.join("new-comp");
+        assert!(new_dir.is_dir());
+        assert_eq!(app.selection_target(), Some(new_dir.clone()));
+
+        // Cancel restores filter, cursor and selection; typing does not move
+        // the selection behind the prompt.
+        app.input = "no".into();
+        app.cursor = 2;
+        app.selected = 0;
+        app.scroll_offset = 0;
+        assert!(app.open_create_prompt(CreateKind::File));
+        for ch in "zzz".chars() {
+            app.insert_char(ch);
+        }
+        assert_eq!(app.filter_text(), "no");
+        assert_eq!(app.selected, 0);
+        assert!(app.cancel_create_prompt());
+        assert_eq!(app.input, "no");
+        assert_eq!(app.cursor, 2);
+        assert_eq!(app.selected, 0);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn delete_confirm_cancels_and_removes_files_and_folders() {
+        let root = temp_dir("delete");
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join("nested/deep")).unwrap();
+        std::fs::write(project.join("nested/deep/child.txt"), "x").unwrap();
+        std::fs::write(project.join("notes.md"), "keep").unwrap();
+
+        let mut app = app_with("", &[]);
+        assert!(!app.open_delete_confirm());
+        app.results.matches = vec![project.clone()];
+        assert!(app.enter_selected());
+        assert_eq!(entry_names(&app), vec!["nested", "notes.md"]);
+
+        // Cancelling leaves the entry untouched.
+        app.selected = 1;
+        assert!(app.open_delete_confirm());
+        assert!(app.is_delete_confirm());
+        assert!(!app.open_create_prompt(CreateKind::File));
+        let confirm = app.delete_confirm.as_ref().unwrap();
+        assert_eq!(confirm.name, "notes.md");
+        assert!(!confirm.is_dir);
+        assert!(app.cancel_delete_confirm());
+        assert!(!app.is_delete_confirm());
+        assert!(project.join("notes.md").exists());
+
+        // Confirming removes the file.
+        assert!(app.open_delete_confirm());
+        assert!(app.confirm_delete());
+        assert!(!app.is_delete_confirm());
+        assert!(!project.join("notes.md").exists());
+        assert!(app.status.as_deref().unwrap().contains("deleted file"));
+        assert_eq!(entry_names(&app), vec!["nested"]);
+
+        // Confirming removes a non-empty folder recursively and clamps selection.
+        app.selected = 0;
+        assert!(app.open_delete_confirm());
+        assert!(app.delete_confirm.as_ref().unwrap().is_dir);
+        assert!(app.delete_confirm.as_ref().unwrap().non_empty);
+        assert!(app.confirm_delete());
+        assert!(!project.join("nested").exists());
+        assert!(app.status.as_deref().unwrap().contains("deleted folder"));
+        assert!(entry_names(&app).is_empty());
+        assert_eq!(app.selected, 0);
+
+        // A missing entry reports an error and keeps the confirmation open.
+        std::fs::write(project.join("gone.txt"), "x").unwrap();
+        app.explorer = Some(Explorer::load(&project).unwrap());
+        app.selected = 0;
+        assert!(app.open_delete_confirm());
+        std::fs::remove_file(project.join("gone.txt")).unwrap();
+        assert!(!app.confirm_delete());
+        assert!(app.is_delete_confirm());
+        assert!(app
+            .delete_confirm
+            .as_ref()
+            .unwrap()
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("already gone"));
+        assert!(app.cancel_delete_confirm());
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

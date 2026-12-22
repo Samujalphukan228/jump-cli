@@ -111,6 +111,73 @@ fn recent_entries(app: &App) -> Vec<(&String, f64, u64, u64)> {
 }
 
 pub fn draw_search_bar(f: &mut Frame, app: &App, area: Rect) {
+    if let Some(confirm) = &app.delete_confirm {
+        let question = if confirm.is_dir {
+            if confirm.non_empty {
+                format!(
+                    "Delete folder {} and everything inside it? (y/N)",
+                    confirm.name
+                )
+            } else {
+                format!("Delete folder {}? (y/N)", confirm.name)
+            }
+        } else {
+            format!("Delete file {}? (y/N)", confirm.name)
+        };
+        if area.width < 8 || area.height < 3 {
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    truncate_text(&question, area.width as usize),
+                    Style::default().fg(DANGER).add_modifier(Modifier::BOLD),
+                )))
+                .style(Style::default().bg(BG_INSET)),
+                area,
+            );
+            return;
+        }
+        draw_box(f, area, BG_INSET, DANGER);
+        let inner = area.inner(Margin::new(2, 1));
+        if inner.height == 0 || inner.width < 4 {
+            return;
+        }
+        let chip = " DELETE ";
+        let chip_w = chip.chars().count() as u16;
+        let show_chip = chip_w + 12 <= inner.width;
+        let left_w = if show_chip {
+            inner.width.saturating_sub(chip_w + 1)
+        } else {
+            inner.width
+        };
+        let spans = vec![
+            Span::styled(
+                "! ",
+                Style::default().fg(DANGER).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                truncate_text(&question, left_w.saturating_sub(2) as usize),
+                Style::default().fg(TEXT_BRIGHT),
+            ),
+        ];
+        f.render_widget(
+            Paragraph::new(Line::from(spans)).style(Style::default().bg(BG_INSET)),
+            Rect::new(inner.x, inner.y, left_w, 1),
+        );
+        if show_chip {
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    chip,
+                    Style::default()
+                        .fg(DANGER)
+                        .bg(BG_CARD)
+                        .add_modifier(Modifier::BOLD),
+                )))
+                .style(Style::default().bg(BG_CARD))
+                .alignment(Alignment::Right),
+                Rect::new(inner.x + inner.width - chip_w, inner.y, chip_w, 1),
+            );
+        }
+        return;
+    }
     if area.width < 8 || area.height < 3 {
         let line = vec![
             Span::styled(
@@ -126,8 +193,22 @@ pub fn draw_search_bar(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
-    let active = !app.input.is_empty() || app.results.searching || app.is_pin_mode();
-    let border = if app.is_pin_mode() {
+    let prompt_error = app
+        .create
+        .as_ref()
+        .is_some_and(|prompt| prompt.error.is_some());
+    let active = if app.is_create_prompt() {
+        true
+    } else if app.is_explorer() {
+        !app.input.is_empty()
+    } else {
+        !app.input.is_empty() || app.results.searching || app.is_pin_mode()
+    };
+    let border = if prompt_error {
+        DANGER
+    } else if app.is_create_prompt() {
+        ACCENT
+    } else if app.is_pin_mode() {
         ACCENT_DIM
     } else if active {
         BORDER_BRIGHT
@@ -141,8 +222,12 @@ pub fn draw_search_bar(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
-    let searching = app.results.searching;
-    let (dot, label, dot_fg, label_fg) = if app.is_pin_mode() {
+    let searching = !app.is_explorer() && app.results.searching;
+    let (dot, label, dot_fg, label_fg) = if let Some(prompt) = &app.create {
+        ("+", prompt.kind.label(), ACCENT, TEXT_DIM)
+    } else if app.is_explorer() {
+        ("▸", "BROWSE", ACCENT, TEXT_DIM)
+    } else if app.is_pin_mode() {
         ("@", "PIN MODE", PIN, PIN)
     } else if searching {
         (spinner(app.results.tick), "SEARCHING", ACCENT, TEXT_DIM)
@@ -184,7 +269,16 @@ pub fn draw_search_bar(f: &mut Frame, app: &App, area: Rect) {
             ));
             spans.push(Span::styled(
                 truncate_text(
-                    "Search directories, @pins, or ./paths",
+                    if let Some(prompt) = &app.create {
+                        match prompt.kind {
+                            crate::app::CreateKind::File => "filename, e.g. notes.txt",
+                            crate::app::CreateKind::Directory => "folder name",
+                        }
+                    } else if app.is_explorer() {
+                        "Filter this folder"
+                    } else {
+                        "Search directories, @pins, or ./paths"
+                    },
                     available.saturating_sub(1),
                 ),
                 Style::default().fg(MUTED),
@@ -784,21 +878,269 @@ pub fn draw_pins_full(f: &mut Frame, app: &mut App, area: Rect, pins: &[(String,
     rows
 }
 
+pub fn draw_explorer_panel(f: &mut Frame, app: &mut App, area: Rect) -> Rect {
+    if area.height == 0 || area.width == 0 {
+        return area;
+    }
+    let (total, dir) = match app.explorer.as_ref() {
+        Some(exp) => (exp.entries.len(), exp.dir.clone()),
+        None => return area,
+    };
+    let entries: Vec<_> = app.visible_entries().into_iter().cloned().collect();
+    let filter = app.filter_text().trim().to_lowercase();
+
+    let badge = if entries.is_empty() {
+        None
+    } else if filter.is_empty() {
+        Some(total.to_string())
+    } else {
+        Some(format!("{}/{}", entries.len(), total))
+    };
+
+    let dir_short = shorten_path(&dir);
+    let right = vec![Span::styled(
+        truncate_text(&dir_short, area.width.saturating_sub(24) as usize),
+        Style::default().fg(MUTED),
+    )];
+    draw_pane_header(
+        f,
+        Rect::new(area.x, area.y, area.width, 1),
+        ACCENT,
+        "EXPLORER",
+        badge.as_deref(),
+        true,
+        right,
+    );
+
+    let rows = Rect::new(
+        area.x,
+        area.y + 2.min(area.height),
+        area.width,
+        area.height.saturating_sub(2),
+    );
+    if rows.height == 0 || rows.width == 0 {
+        return rows;
+    }
+    if entries.is_empty() {
+        if total == 0 {
+            draw_empty_state(f, rows, "∅", "This folder is empty", "← goes back");
+        } else {
+            draw_empty_state(
+                f,
+                rows,
+                "∅",
+                "No files match",
+                "Try another filter, or ← to go back",
+            );
+        }
+        return rows;
+    }
+
+    let list_height = rows.height as usize;
+    app.adjust_scroll(list_height);
+    let scroll_offset = app.scroll_offset;
+    let selected = app.selected;
+
+    let track_w = if entries.len() > list_height { 1 } else { 0 };
+    let row_width = rows.width.saturating_sub(track_w);
+    if track_w > 0 {
+        draw_scroll_track(
+            f,
+            Rect::new(rows.x + row_width, rows.y, 1, rows.height),
+            entries.len(),
+            scroll_offset,
+            list_height,
+        );
+    }
+
+    for (visible_idx, (idx, entry)) in entries
+        .iter()
+        .enumerate()
+        .skip(scroll_offset)
+        .take(list_height)
+        .enumerate()
+    {
+        let is_sel = idx == selected;
+        let bg = if is_sel { BG_SELECTED } else { BG };
+        let name = entry
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| shorten_path(&entry.path));
+
+        let rail = if is_sel {
+            Span::styled("▌ ", Style::default().fg(ACCENT).bg(bg))
+        } else {
+            Span::styled("  ", Style::default().bg(bg))
+        };
+        let icon = if entry.is_dir {
+            Span::styled(
+                "▸ ",
+                Style::default()
+                    .fg(if is_sel { ACCENT_BRIGHT } else { ACCENT })
+                    .bg(bg),
+            )
+        } else {
+            Span::styled("· ", Style::default().fg(MUTED).bg(bg))
+        };
+        let name_base = if is_sel {
+            Style::default()
+                .fg(TEXT_BRIGHT)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD)
+        } else if entry.is_dir {
+            Style::default().fg(TEXT).bg(bg)
+        } else {
+            Style::default().fg(TEXT_DIM).bg(bg)
+        };
+        let name_match = if is_sel {
+            Style::default()
+                .fg(ACCENT_BRIGHT)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(ACCENT).bg(bg)
+        };
+        let mut left = vec![rail, icon];
+        left.extend(highlight_spans(&name, &filter, name_base, name_match));
+        if entry.is_dir {
+            left.push(Span::styled("/", Style::default().fg(MUTED).bg(bg)));
+        }
+        let row = Rect::new(rows.x, rows.y + visible_idx as u16, row_width, 1);
+        render_split_line(f, row, left, vec![], bg);
+    }
+
+    rows
+}
+
 pub fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
+    if let Some(confirm) = &app.delete_confirm {
+        let trail_owned: Option<(String, ratatui::style::Color)> =
+            if let Some(error) = &confirm.error {
+                Some((error.clone(), DANGER))
+            } else {
+                Some(("cannot be undone".to_string(), GHOST))
+            };
+        let trail = trail_owned
+            .as_ref()
+            .map(|(text, color)| (text.as_str(), *color));
+        draw_hint_bar(
+            f,
+            area,
+            &[
+                Hint {
+                    key: "y",
+                    label: "delete",
+                },
+                Hint {
+                    key: "n / esc",
+                    label: "cancel",
+                },
+            ],
+            trail,
+        );
+        return;
+    }
+    if let Some(prompt) = &app.create {
+        let trail_owned: Option<(String, ratatui::style::Color)> =
+            if let Some(error) = &prompt.error {
+                Some((error.clone(), DANGER))
+            } else if let Some(status) = &app.status {
+                Some((status.clone(), ACCENT_BRIGHT))
+            } else {
+                app.explorer
+                    .as_ref()
+                    .map(|exp| (format!("in {}", shorten_path(&exp.dir)), MUTED))
+            };
+        let trail = trail_owned
+            .as_ref()
+            .map(|(text, color)| (text.as_str(), *color));
+        draw_hint_bar(
+            f,
+            area,
+            &[
+                Hint {
+                    key: "⏎",
+                    label: "create",
+                },
+                Hint {
+                    key: "esc",
+                    label: "cancel",
+                },
+                Hint {
+                    key: "←→",
+                    label: "cursor",
+                },
+                Hint {
+                    key: "^u",
+                    label: "clear",
+                },
+            ],
+            trail,
+        );
+        return;
+    }
+
     let trail_owned: Option<(String, ratatui::style::Color)> = if let Some(status) = &app.status {
         Some((status.clone(), ACCENT_BRIGHT))
+    } else if app.is_explorer() {
+        app.selection_target()
+            .map(|p| (format!("→ {}", shorten_path(&p)), MUTED))
     } else if app.is_pin_view() {
         let pins = app.matching_pins();
         pins.get(app.selected.min(pins.len().saturating_sub(1)))
             .map(|(_, p)| (format!("→ {}", shorten_path(Path::new(p.as_str()))), MUTED))
     } else {
         app.selected_path()
-            .map(|p| (format!("→ {}", shorten_path(p)), MUTED))
+            .map(|p| (format!("→ {}", shorten_path(&p)), MUTED))
     };
 
     let trail = trail_owned
         .as_ref()
         .map(|(text, color)| (text.as_str(), *color));
+    if app.is_explorer() {
+        draw_hint_bar(
+            f,
+            area,
+            &[
+                Hint {
+                    key: "↑↓",
+                    label: "move",
+                },
+                Hint {
+                    key: "→",
+                    label: "open",
+                },
+                Hint {
+                    key: "←",
+                    label: "back",
+                },
+                Hint {
+                    key: "⏎",
+                    label: "jump",
+                },
+                Hint {
+                    key: "^f",
+                    label: "file",
+                },
+                Hint {
+                    key: "^d",
+                    label: "folder",
+                },
+                Hint {
+                    key: "^x",
+                    label: "delete",
+                },
+                Hint {
+                    key: "esc",
+                    label: "cancel",
+                },
+            ],
+            trail,
+        );
+        return;
+    }
     draw_hint_bar(
         f,
         area,
@@ -806,6 +1148,10 @@ pub fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             Hint {
                 key: "↑↓",
                 label: "move",
+            },
+            Hint {
+                key: "→",
+                label: "browse",
             },
             Hint {
                 key: "⏎",
