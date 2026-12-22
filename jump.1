@@ -79,7 +79,13 @@ Jump to a pinned directory.
 Move selection (PageUp/PageDown move by 10).
 .TP
 .B Enter
-Jump to the selected directory or pin.
+Jump to the selected directory or pin. In the folder explorer, selecting a file jumps to the folder containing it.
+.TP
+.B Right
+Enter the selected folder and list its immediate contents in the folder explorer.
+.TP
+.B Left
+Go back up one explorer level, restoring the previous folder and filter; from the first level, return to search results.
 .TP
 .B Esc, Ctrl+C
 Cancel.
@@ -90,14 +96,20 @@ Clear the query.
 .B Ctrl+W, Ctrl+Delete, Alt+D
 Delete the previous or next word.
 .TP
-.B Left/Right, Ctrl+Left/Right
-Move cursor by character or word.
+.B Ctrl+Left/Right
+Move cursor by word.
 .TP
 .B Home/End, Ctrl+A/E
 Move cursor to start or end of input.
 .TP
 .B Tab
 Complete the selected directory name as a query token, or the selected @pin name in pin mode.
+.TP
+.B Ctrl+F, Ctrl+D
+In the folder explorer, create a new file or folder in the current directory (empty file, any name/extension, never overwrites). Enter confirms; Esc cancels the prompt.
+.TP
+.B Ctrl+X
+In the folder explorer, delete the selected file or folder after a y/N confirmation. Folders are removed recursively; symlinks are removed without following them.
 .TP
 .B Ctrl+T
 Toggle a pin for the selected directory.

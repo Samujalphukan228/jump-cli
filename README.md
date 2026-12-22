@@ -109,21 +109,31 @@ The internal `-o, --output <FILE>` flag is hidden from help and used only by the
 | Type | Live search (debounced, cancellable, streams partial results) |
 | `↑` `↓` / `Ctrl+p` `Ctrl+n` / `Ctrl+k` `Ctrl+j` | Move selection |
 | `PgUp` / `PgDn` | Move by 10 results |
-| `Enter` | Jump to selected directory or pin |
+| `Enter` | Jump to selected directory or pin (in the folder explorer, a file jumps to the folder containing it) |
+| `→` | Enter the selected folder and list its contents (folder explorer) |
+| `←` | Go back up one folder in the explorer, or return to search results |
 | `Esc` / `Ctrl+c` | Cancel (exit 130) |
 | `Ctrl+u` | Clear input |
 | `Ctrl+w` | Delete previous word |
 | `Ctrl+Delete` / `Alt+d` | Delete next word |
 | `Home` / `Ctrl+a` | Start of input |
 | `End` / `Ctrl+e` | End of input |
-| `←` `→` | Move cursor |
 | `Ctrl+←` `Ctrl+→` | Move cursor by word |
+| `Ctrl+f` | In the folder explorer: create a new file (any name/extension; never overwrites) |
+| `Ctrl+d` | In the folder explorer: create a new folder |
+| `Ctrl+x` | In the folder explorer: delete the selected file or folder (asks `y/N`; folders are removed recursively) |
 | `Tab` | Complete selected result name, or `@pin` name in pin mode |
 | `Ctrl+t` | Toggle a pin for the selected directory (unpins if already pinned) |
 | `Ctrl+g` | Toggle scope: local+global vs global-only |
 | `Backspace` / `Delete` | Edit input |
 
 The header shows result counts split into local/global plus the active scope; each result is tagged `local` or `global`. Local results always rank before global results in the same query.
+
+**Folder explorer:** pressing `→` on a selected directory drills into it. The list shows its immediate children (folders first, then files, including dotfiles) and typing filters that folder live. Press `→` on a subfolder to go deeper, and `←` to go back up one level (restoring the previous folder's filter and selection) until you return to the search results. Pressing `Enter` on a folder jumps to it; pressing `Enter` on a file jumps to the folder that contains it.
+
+**Creating files/folders:** while inside the explorer, `Ctrl+f` creates a file and `Ctrl+d` creates a folder in the current directory. The search bar turns into a name prompt: type the name, press `Enter` to create, or `Esc` to cancel back to the explorer. Any file name and extension is allowed (`.rs`, `.md`, `.json`, `.env`, no extension, etc.); the file is created empty. Existing paths are never overwritten (duplicate names show an error in the prompt), and `/`, `.`, and `..` are rejected. After creation the new entry is selected.
+
+**Deleting:** inside the explorer, `Ctrl+x` asks before deleting the selected entry (`y` confirms, `n` or `Esc` cancels; nothing is removed until confirmed). Files are unlinked and folders are removed recursively with all contents, so the prompt explicitly warns when a folder is not empty. Symlinks are removed as links without following them, and a missing or unremovable entry shows an error in the prompt.
 
 ### Dashboard keys (`jump --list`)
 
