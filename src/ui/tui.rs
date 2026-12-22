@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::app::{App, CreateKind, SearchResults};
+use crate::app::{App, CreateKind, PaneFocus, SearchResults};
 use crate::search::{merge_local_first, search_streaming, search_with_cancel, SearchOptions};
 use crate::store::{Store, VisitStats};
 use crate::ui::components::draw_jump_flash;
@@ -166,7 +166,7 @@ fn toggle_pin(app: &mut App) -> String {
 }
 
 fn resolve_selection(app: &App) -> Option<PathBuf> {
-    app.selection_target()
+    app.focused_target()
 }
 
 pub fn run_tui(
@@ -421,10 +421,18 @@ pub fn run_tui(
                             last_key = Instant::now();
                         }
                         KeyCode::Left if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                            app.cursor_word_left()
+                            if app.has_side_pane() {
+                                app.focus_left();
+                            } else {
+                                app.cursor_word_left()
+                            }
                         }
                         KeyCode::Right if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                            app.cursor_word_right()
+                            if app.has_side_pane() {
+                                app.focus_right();
+                            } else {
+                                app.cursor_word_right()
+                            }
                         }
                         KeyCode::Tab => {
                             if app.complete_selected() {
@@ -526,14 +534,57 @@ fn handle_mouse(
     if app.is_create_prompt() || app.is_delete_confirm() {
         return None;
     }
+    let in_side = app.has_side_pane() && app.layout.side_contains(mouse.column, mouse.row);
+    let in_main = app
+        .layout
+        .row_at(mouse.column, mouse.row, app.scroll_offset)
+        .is_some();
     match mouse.kind {
-        MouseEventKind::ScrollUp => app.move_up(),
-        MouseEventKind::ScrollDown => app.move_down(),
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+            if in_side {
+                app.set_focus(PaneFocus::Side);
+            } else if in_main {
+                app.set_focus(PaneFocus::Main);
+            }
+            if matches!(mouse.kind, MouseEventKind::ScrollUp) {
+                app.move_up();
+            } else {
+                app.move_down();
+            }
+        }
         MouseEventKind::Down(MouseButton::Left) => {
+            if in_side {
+                if let Some(idx) = app
+                    .layout
+                    .side_row_at(mouse.column, mouse.row, app.side_scroll)
+                {
+                    if idx < app.side_len() {
+                        let now = Instant::now();
+                        let double = last_click
+                            .map(|(t, c, r, i)| {
+                                t.elapsed() < Duration::from_millis(400)
+                                    && c == mouse.column
+                                    && r == mouse.row
+                                    && i == idx
+                            })
+                            .unwrap_or(false);
+                        app.set_focus(PaneFocus::Side);
+                        app.side_selected = idx;
+                        app.clamp_side_selected();
+                        if double {
+                            *last_click = None;
+                            return resolve_selection(app);
+                        }
+                        *last_click = Some((now, mouse.column, mouse.row, idx));
+                    }
+                }
+                return None;
+            }
             if let Some(pos) =
                 app.layout
                     .cursor_at_search_click(mouse.column, mouse.row, app.input.len())
             {
+                app.set_focus(PaneFocus::Main);
                 app.cursor = pos;
                 return None;
             }
@@ -551,6 +602,7 @@ fn handle_mouse(
                                 && i == idx
                         })
                         .unwrap_or(false);
+                    app.set_focus(PaneFocus::Main);
                     app.selected = idx;
                     app.clamp_selected();
                     if double {

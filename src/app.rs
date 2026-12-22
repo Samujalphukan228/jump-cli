@@ -15,6 +15,20 @@ pub struct SearchResults {
     pub tick: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PaneFocus {
+    #[default]
+    Main,
+    Side,
+}
+
+/// Which list is displayed in the secondary pane beside the main list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidePane {
+    Recents,
+    Pins,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExplorerEntry {
     pub path: PathBuf,
@@ -107,6 +121,9 @@ enum SavedView {
         cursor: usize,
         selected: usize,
         scroll_offset: usize,
+        focus: PaneFocus,
+        side_selected: usize,
+        side_scroll: usize,
         results: SearchResults,
     },
     Explorer {
@@ -132,6 +149,9 @@ pub struct App {
     pub explorer: Option<Explorer>,
     pub create: Option<CreatePrompt>,
     pub delete_confirm: Option<DeleteConfirm>,
+    pub focus: PaneFocus,
+    pub side_selected: usize,
+    pub side_scroll: usize,
     nav_stack: Vec<SavedView>,
 }
 
@@ -156,6 +176,9 @@ impl App {
             explorer: None,
             create: None,
             delete_confirm: None,
+            focus: PaneFocus::Main,
+            side_selected: 0,
+            side_scroll: 0,
             nav_stack: Vec::new(),
         }
     }
@@ -170,6 +193,156 @@ impl App {
 
     pub fn is_delete_confirm(&self) -> bool {
         self.delete_confirm.is_some()
+    }
+
+    /// Frecency-ranked recently visited paths.
+    pub fn recent_entries(&self) -> Vec<(&String, f64, u64, u64)> {
+        let mut entries: Vec<(&String, f64, u64, u64)> = self
+            .frecency
+            .iter()
+            .filter(|(_, s)| s.visits > 0)
+            .map(|(k, s)| (k, self.frecency_score(k), s.visits, s.last))
+            .filter(|(_, score, _, _)| *score > 0.0)
+            .collect();
+        entries.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(b.0))
+        });
+        entries
+    }
+
+    /// The secondary pane shown beside the main list, if any.
+    pub fn side_pane(&self) -> Option<SidePane> {
+        if self.is_explorer() {
+            return None;
+        }
+        if self.is_pin_view() {
+            if self.input.is_empty() {
+                return Some(SidePane::Recents);
+            }
+            return None;
+        }
+        if !self.input.is_empty()
+            && !self.results.matches.is_empty()
+            && !self.matching_pins().is_empty()
+        {
+            Some(SidePane::Pins)
+        } else {
+            None
+        }
+    }
+
+    pub fn has_side_pane(&self) -> bool {
+        self.side_pane().is_some()
+    }
+
+    pub fn is_side_focused(&self) -> bool {
+        self.focus == PaneFocus::Side && self.has_side_pane()
+    }
+
+    pub fn side_len(&self) -> usize {
+        match self.side_pane() {
+            Some(SidePane::Recents) => self.recent_entries().len(),
+            Some(SidePane::Pins) => self.matching_pins().len(),
+            None => 0,
+        }
+    }
+
+    pub fn clamp_side_selected(&mut self) {
+        let n = self.side_len();
+        if n == 0 {
+            self.side_selected = 0;
+            self.side_scroll = 0;
+        } else if self.side_selected >= n {
+            self.side_selected = n - 1;
+        }
+    }
+
+    pub fn set_focus(&mut self, focus: PaneFocus) {
+        self.focus = if focus == PaneFocus::Side && !self.has_side_pane() {
+            PaneFocus::Main
+        } else {
+            focus
+        };
+        if self.focus == PaneFocus::Side {
+            self.clamp_side_selected();
+        }
+    }
+
+    /// Move focus to the left-hand pane (`Ctrl+←`).
+    pub fn focus_left(&mut self) -> bool {
+        let Some(kind) = self.side_pane() else {
+            return false;
+        };
+        let target = match kind {
+            SidePane::Recents => PaneFocus::Main,
+            SidePane::Pins => PaneFocus::Side,
+        };
+        self.set_focus(target);
+        true
+    }
+
+    /// Move focus to the right-hand pane (`Ctrl+→`).
+    pub fn focus_right(&mut self) -> bool {
+        let Some(kind) = self.side_pane() else {
+            return false;
+        };
+        let target = match kind {
+            SidePane::Recents => PaneFocus::Side,
+            SidePane::Pins => PaneFocus::Main,
+        };
+        self.set_focus(target);
+        true
+    }
+
+    /// Currently selected path in the secondary pane.
+    pub fn side_selected_path(&self) -> Option<PathBuf> {
+        let idx = self.side_selected;
+        match self.side_pane()? {
+            SidePane::Recents => {
+                let entries = self.recent_entries();
+                entries
+                    .get(idx.min(entries.len().saturating_sub(1)))
+                    .filter(|_| !entries.is_empty())
+                    .map(|(path, _, _, _)| PathBuf::from(path.as_str()))
+            }
+            SidePane::Pins => {
+                let pins = self.matching_pins();
+                pins.get(idx.min(pins.len().saturating_sub(1)))
+                    .filter(|_| !pins.is_empty())
+                    .map(|(_, path)| PathBuf::from(path.as_str()))
+            }
+        }
+    }
+
+    /// Existing directory targeted by `Enter` in the secondary pane.
+    pub fn side_target(&self) -> Option<PathBuf> {
+        self.side_selected_path().filter(|path| path.exists())
+    }
+
+    /// `Enter` target of whichever pane currently has focus.
+    pub fn focused_target(&self) -> Option<PathBuf> {
+        if self.is_side_focused() {
+            self.side_target()
+        } else {
+            self.selection_target()
+        }
+    }
+
+    pub fn adjust_side_scroll(&mut self, h: usize) {
+        if h == 0 {
+            return;
+        }
+        if self.side_selected < self.side_scroll {
+            self.side_scroll = self.side_selected;
+        } else if self.side_selected >= self.side_scroll + h {
+            self.side_scroll = self.side_selected - h + 1;
+        }
+        let max = self.side_len().saturating_sub(h);
+        if self.side_scroll > max {
+            self.side_scroll = max;
+        }
     }
 
     /// Text used to filter the current explorer listing. While the create
@@ -454,6 +627,11 @@ impl App {
                 Some(entry) if entry.is_dir => entry.path,
                 _ => return false,
             }
+        } else if self.is_side_focused() {
+            match self.side_selected_path() {
+                Some(path) if path.is_dir() => path,
+                _ => return false,
+            }
         } else if self.is_pin_view() {
             let pins = self.matching_pins();
             match pins.get(self.selected) {
@@ -489,6 +667,9 @@ impl App {
                 cursor: self.cursor,
                 selected: self.selected,
                 scroll_offset: self.scroll_offset,
+                focus: self.focus,
+                side_selected: self.side_selected,
+                side_scroll: self.side_scroll,
                 results: self.results.clone(),
             }
         };
@@ -497,6 +678,7 @@ impl App {
         self.cursor = 0;
         self.selected = 0;
         self.scroll_offset = 0;
+        self.focus = PaneFocus::Main;
         self.status = None;
         self.explorer = Some(listing);
         true
@@ -511,14 +693,21 @@ impl App {
                 cursor,
                 selected,
                 scroll_offset,
+                focus,
+                side_selected,
+                side_scroll,
                 results,
             }) => {
                 self.input = input;
                 self.cursor = cursor;
                 self.selected = selected;
                 self.scroll_offset = scroll_offset;
+                self.focus = focus;
+                self.side_selected = side_selected;
+                self.side_scroll = side_scroll;
                 self.results = results;
                 self.explorer = None;
+                self.clamp_side_selected();
                 true
             }
             Some(SavedView::Explorer {
@@ -567,7 +756,31 @@ impl App {
         }
     }
 
+    fn side_move_up(&mut self) {
+        let n = self.side_len();
+        if n == 0 {
+            return;
+        }
+        if self.side_selected == 0 {
+            self.side_selected = n - 1;
+        } else {
+            self.side_selected -= 1;
+        }
+    }
+
+    fn side_move_down(&mut self) {
+        let n = self.side_len();
+        if n == 0 {
+            return;
+        }
+        self.side_selected = (self.side_selected + 1) % n;
+    }
+
     pub fn move_up(&mut self) {
+        if self.is_side_focused() {
+            self.side_move_up();
+            return;
+        }
         let n = self.visible_count();
         if n == 0 {
             return;
@@ -580,6 +793,10 @@ impl App {
     }
 
     pub fn move_down(&mut self) {
+        if self.is_side_focused() {
+            self.side_move_down();
+            return;
+        }
         let n = self.visible_count();
         if n == 0 {
             return;
@@ -588,10 +805,22 @@ impl App {
     }
 
     pub fn page_up(&mut self, size: usize) {
+        if self.is_side_focused() {
+            self.side_selected = self.side_selected.saturating_sub(size);
+            return;
+        }
         self.selected = self.selected.saturating_sub(size);
     }
 
     pub fn page_down(&mut self, size: usize) {
+        if self.is_side_focused() {
+            let n = self.side_len();
+            if n == 0 {
+                return;
+            }
+            self.side_selected = (self.side_selected + size).min(n - 1);
+            return;
+        }
         let n = self.visible_count();
         if n == 0 {
             return;
@@ -681,6 +910,9 @@ impl App {
         self.cursor = 0;
         self.selected = 0;
         self.scroll_offset = 0;
+        self.focus = PaneFocus::Main;
+        self.side_selected = 0;
+        self.side_scroll = 0;
     }
 
     fn reset_selection_after_edit(&mut self) {
@@ -689,6 +921,9 @@ impl App {
         } else {
             self.selected = 0;
             self.scroll_offset = 0;
+            self.focus = PaneFocus::Main;
+            self.side_selected = 0;
+            self.side_scroll = 0;
         }
     }
 
@@ -795,6 +1030,24 @@ impl App {
 
     /// Tab-complete the selected result's folder name as the current search token.
     pub fn complete_selected(&mut self) -> bool {
+        if self.is_side_focused() {
+            if let Some(SidePane::Pins) = self.side_pane() {
+                let pins = self.matching_pins();
+                let name = match pins.get(self.side_selected.min(pins.len().saturating_sub(1))) {
+                    Some((name, _)) if !pins.is_empty() => (*name).clone(),
+                    _ => return false,
+                };
+                self.input = format!("@{}", name);
+                self.cursor = self.input.len();
+                self.selected = 0;
+                self.scroll_offset = 0;
+                self.focus = PaneFocus::Main;
+                self.side_selected = 0;
+                self.side_scroll = 0;
+                return true;
+            }
+            return false;
+        }
         if self.is_pin_mode() {
             let pins = self.matching_pins();
             let name = match pins.get(self.selected.min(pins.len().saturating_sub(1))) {
@@ -1229,6 +1482,131 @@ mod tests {
             .unwrap()
             .contains("already gone"));
         assert!(app.cancel_delete_confirm());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recents_sidebar_focuses_scrolls_and_restores_after_explorer() {
+        let root = temp_dir("recents");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut pins = HashMap::new();
+        pins.insert(
+            "alpha".to_string(),
+            root.join("r0").to_string_lossy().into_owned(),
+        );
+        pins.insert(
+            "beta".to_string(),
+            root.join("r1").to_string_lossy().into_owned(),
+        );
+        let mut frecency = HashMap::new();
+        for i in 0..6u64 {
+            let dir = root.join(format!("r{}", i));
+            std::fs::create_dir_all(&dir).unwrap();
+            frecency.insert(
+                dir.to_string_lossy().into_owned(),
+                VisitStats {
+                    visits: 20 - i,
+                    last: now,
+                },
+            );
+        }
+        let mut app = App::new("", pins, frecency, true);
+
+        // Start screen: pins are the main pane, recents are the side pane.
+        assert_eq!(app.side_pane(), Some(SidePane::Recents));
+        assert!(app.focus_right());
+        assert!(app.is_side_focused());
+        assert_eq!(app.focus, PaneFocus::Side);
+        let first = app.side_selected_path().unwrap();
+        app.move_down();
+        assert_eq!(app.side_selected, 1);
+        assert_eq!(app.selected, 0, "moving in the sidebar must not move pins");
+        let side_pick = app.side_selected_path().unwrap();
+        assert_ne!(side_pick, first);
+        assert_eq!(app.focused_target(), Some(side_pick.clone()));
+
+        // Ctrl+← focuses the pins pane; main navigation works independently.
+        assert!(app.focus_left());
+        assert!(!app.is_side_focused());
+        app.move_down();
+        assert_eq!(app.selected, 1);
+        assert_eq!(app.side_selected, 1);
+
+        // Side pane scroll offset follows its own selection.
+        assert!(app.focus_right());
+        app.side_selected = 5;
+        app.adjust_side_scroll(2);
+        assert_eq!(app.side_scroll, 4);
+        app.side_selected = 0;
+        app.adjust_side_scroll(2);
+        assert_eq!(app.side_scroll, 0);
+
+        // Per-pane scrolling with the mouse wheel still works.
+        app.side_selected = 4;
+        app.adjust_side_scroll(2);
+        assert_eq!(app.side_scroll, 3);
+        app.side_selected = 1;
+        app.adjust_side_scroll(2);
+        assert_eq!(app.side_scroll, 1);
+
+        // Typing snaps focus back to the main search/pins pane.
+        app.insert_char('a');
+        assert_eq!(app.focus, PaneFocus::Main);
+        assert_eq!(app.side_selected, 0);
+        assert_eq!(app.side_scroll, 0);
+        app.input.clear();
+        app.cursor = 0;
+        app.focus = PaneFocus::Main;
+
+        // Drilling into a recent folder from the side pane restores its focus.
+        assert!(app.focus_right());
+        app.side_selected = 2;
+        let target = app.side_selected_path().unwrap();
+        assert!(app.enter_selected());
+        assert_eq!(app.explorer.as_ref().unwrap().dir, target);
+        assert!(app.navigate_up());
+        assert!(app.is_side_focused());
+        assert_eq!(app.side_selected, 2);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn search_pins_sidebar_navigates_and_completes() {
+        let root = temp_dir("side-pins");
+        let alpha = root.join("alpha");
+        let beta = root.join("beta");
+        std::fs::create_dir_all(&alpha).unwrap();
+        std::fs::create_dir_all(&beta).unwrap();
+        let mut pins = HashMap::new();
+        pins.insert("alpha".to_string(), alpha.to_string_lossy().into_owned());
+        pins.insert("beta".to_string(), beta.to_string_lossy().into_owned());
+        let mut app = App::new("a", pins, HashMap::new(), true);
+        app.results.matches = vec![alpha.clone(), beta.clone()];
+
+        assert_eq!(app.side_pane(), Some(SidePane::Pins));
+        assert_eq!(app.side_len(), 2);
+        // In the search layout the pins sidebar is on the left.
+        assert!(app.focus_left());
+        assert!(app.is_side_focused());
+        assert!(app.focus_right());
+        assert!(!app.is_side_focused());
+        assert!(app.focus_left());
+
+        app.move_down();
+        assert_eq!(app.side_selected, 1);
+        assert_eq!(app.selected, 0);
+        assert_eq!(app.focused_target(), Some(beta.clone()));
+
+        // Tab completes the pinned name from the focused sidebar.
+        assert!(app.complete_selected());
+        assert_eq!(app.input, "@beta");
+        assert_eq!(app.focus, PaneFocus::Main);
+        assert_eq!(app.side_selected, 0);
 
         let _ = std::fs::remove_dir_all(root);
     }
